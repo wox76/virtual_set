@@ -290,6 +290,7 @@ class CharacterPlayer {
   private preload(st: AnimState) {
     const next = this.pick(this.clips[st], this.currentClip);
     if (!next) return;
+    const tk = this.token;
     const sb = this.standbyVideo;
     this.preloadedClip = next;
     this.preloadedState = st;
@@ -298,6 +299,7 @@ class CharacterPlayer {
     sb.src = next;
     sb.load();
     sb.addEventListener("loadedmetadata", () => {
+      if (this.disposed || tk !== this.token || sb !== this.standbyVideo) return;
       const s = Math.min(this.trim.start, Math.max(0, (sb.duration || 1) - 0.1));
       if (s > 0) try { sb.currentTime = s; } catch {}
     }, { once: true });
@@ -310,6 +312,9 @@ class CharacterPlayer {
     const canPre = this.preloadedState === st && this.preloadedClip && this.preloadedClip !== this.currentClip;
     const clip = canPre ? this.preloadedClip : this.pick(this.clips[st], this.currentClip);
     if (!clip) { this.isSwitching = false; this.holdFrame = false; return; }
+
+    const shortName = clip.split("/").pop() || clip;
+    console.log(`[VirtualSet] ${this.name} -> ${st} (${shortName})`);
 
     const nv = this.standbyVideo;
     const pv = this.activeVideo;
@@ -328,6 +333,7 @@ class CharacterPlayer {
           this.isSwitching = false;
           this.holdFrame = false;
           this.revFrames = [];
+          this.badgeEl.textContent = `${this.name.toUpperCase()} · ${st.toUpperCase()} (${shortName})`;
           if (this.state === "speak" && nv.videoWidth > 0) {
             this.pushRev(nv, nv.videoWidth, nv.videoHeight, nv.currentTime);
             this.lastCapTs = performance.now();
@@ -349,9 +355,19 @@ class CharacterPlayer {
       } else startPlay();
     };
 
+    const onError = () => {
+      if (this.disposed || tk !== this.token) return;
+      console.warn(`[VirtualSet] Errore caricamento clip ${this.name} (${shortName}):`, nv.error);
+      this.isSwitching = false;
+      this.holdFrame = false;
+      this.preloadedClip = null;
+      this.preloadedState = null;
+    };
+
     if (canPre && nv.readyState >= 2) seekAndPlay();
     else {
       nv.addEventListener("loadeddata", seekAndPlay, { once: true });
+      nv.addEventListener("error", onError, { once: true });
       nv.crossOrigin = "anonymous";
       nv.src = clip;
       nv.load();
@@ -1130,7 +1146,7 @@ export default class MyGame extends ScriptComponent {
         <button id="b-lux" class="vs-btn">1 Luxen</button>
         <button id="b-wox" class="vs-btn vs-wox">2 Wox</button>
         <button id="b-both" class="vs-btn vs-both">3 Entrambi</button>
-        <button id="b-stand" class="vs-btn">0 Silenzio</button>
+        <button id="b-stand" class="vs-btn">0 Wait / Silenzio</button>
       </div>
       <div class="vs-grp">
         <button id="b-share" class="vs-btn vs-share">Condividi Schermo</button>
