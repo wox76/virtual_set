@@ -1027,10 +1027,13 @@ export default class MyGame extends ScriptComponent {
       #${ROOT_ID} *,#${REGIA_ID} *,#${SETTINGS_ID} *{box-sizing:border-box}
       #${ROOT_ID} .vs-stage{position:relative;flex:1;min-height:0;width:100%;overflow:hidden;background:#000}
       #${ROOT_ID} .vs-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;pointer-events:none}
-      #${ROOT_ID} .vs-slot{position:absolute;bottom:0;width:50vw;height:var(--h);display:flex;align-items:flex-end;z-index:2;pointer-events:none;overflow:hidden}
-      #${ROOT_ID} .vs-l{left:var(--lx)}
-      #${ROOT_ID} .vs-r{right:var(--wx)}
+      #${ROOT_ID} .vs-slot{position:absolute;bottom:0;width:50%;height:var(--h);display:flex;align-items:flex-end;z-index:2;pointer-events:none;overflow:hidden}
+      #${ROOT_ID} .vs-l{left:var(--lx);width:calc(50% + .5px)}
+      #${ROOT_ID} .vs-r{right:var(--wx);width:calc(50% + .5px)}
       #${ROOT_ID} .vs-cv{width:100%;height:100%;object-fit:cover;display:block}
+      #${ROOT_ID} .vs-l .vs-cv{object-position:right center}
+      #${ROOT_ID} .vs-r .vs-cv{object-position:left center}
+      #${ROOT_ID} .vs-zoom .vs-cv{object-position:center center}
       #${ROOT_ID} .vs-vid{position:fixed;bottom:0;left:0;width:2px;height:2px;opacity:.001;pointer-events:none;z-index:-1}
       #${ROOT_ID} .vs-badge{position:absolute;top:12px;padding:5px 10px;border-radius:999px;font-size:11px;font-weight:700;background:rgba(10,14,22,.78);border:1px solid rgba(255,255,255,.16);z-index:5}
       #${ROOT_ID} .vs-l .vs-badge{left:12px} #${ROOT_ID} .vs-r .vs-badge{right:12px}
