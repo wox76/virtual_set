@@ -185,7 +185,7 @@ class CharacterPlayer {
     c.height = h;
     c.getContext("2d")?.drawImage(src, 0, 0, w, h);
     this.revFrames.push({ canvas: c, time });
-    if (this.revFrames.length > 150) this.revFrames.shift();
+    if (this.revFrames.length > 45) this.revFrames.shift();
   }
 
   private draw(src: HTMLVideoElement | HTMLCanvasElement, w: number, h: number, now = performance.now()) {
@@ -221,10 +221,10 @@ class CharacterPlayer {
 
     if (this.cfActive) {
       const elapsed = now - this.cfStart;
-      if (elapsed >= 140) this.cfActive = false;
+      if (elapsed >= 180) this.cfActive = false;
       else {
         ctx.save();
-        ctx.globalAlpha = Math.max(0, 1 - elapsed / 140);
+        ctx.globalAlpha = Math.max(0, 1 - elapsed / 180);
         ctx.drawImage(this.cfCanvas, 0, 0, w, h);
         ctx.restore();
       }
@@ -263,7 +263,8 @@ class CharacterPlayer {
 
     if ((next === "stand" || next === "wait") && this.state === "speak" && !this.isSwitching) {
       const v = this.activeVideo;
-      if (v && v.readyState >= 2 && isFinite(v.duration) && v.currentTime > this.trim.start + 0.04 && v.currentTime < Math.min(4.5, v.duration * 0.85) && this.revFrames.length > 1) {
+      // Reverse rapido solo per interventi brevi (< 1.2s); per frasi lunghe passa subito in crossfade morbido
+      if (v && v.readyState >= 2 && isFinite(v.duration) && v.currentTime > this.trim.start + 0.04 && v.currentTime < Math.min(1.2, v.duration * 0.45) && this.revFrames.length > 1) {
         if (v.videoWidth > 0) this.pushRev(v, v.videoWidth, v.videoHeight, v.currentTime);
         this.cfActive = false;
         this.reversing = true;
@@ -379,6 +380,8 @@ class CharacterPlayer {
     if (this.reversing) {
       if (now - this.lastRevTs < 33) return;
       this.lastRevTs = now;
+      // Reverse a velocità 2x per rientrare rapidamente in stand/wait appena finisce l'audio
+      if (this.revFrames.length > 1) this.revFrames.pop();
       const f = this.revFrames.pop();
       if (!f) {
         this.reversing = false;
@@ -396,7 +399,7 @@ class CharacterPlayer {
     const v = this.activeVideo;
     if (v && v.readyState >= 2 && v.videoWidth > 0 && this.hasFirst) {
       this.draw(v, v.videoWidth, v.videoHeight, now);
-      if (this.state === "speak" && !this.isSwitching && !v.paused && v.currentTime <= 4.6 && now - this.lastCapTs >= 33) {
+      if (this.state === "speak" && !this.isSwitching && !v.paused && v.currentTime <= 1.35 && now - this.lastCapTs >= 33) {
         this.lastCapTs = now;
         this.pushRev(v, v.videoWidth, v.videoHeight, v.currentTime);
       }
@@ -453,7 +456,7 @@ export default class MyGame extends ScriptComponent {
     active: false, starting: false, needsGesture: false,
     stream: null as MediaStream | null, ctx: null as AudioContext | null,
     analyser: null as AnalyserNode | null, data: null as any,
-    threshold: 12, holdMs: 600, lastTs: 0, speaking: false,
+    threshold: 12, holdMs: 260, lastTs: 0, speaking: false,
   };
 
   // Screen share nativo di Oncyber (Agora)
@@ -1176,6 +1179,7 @@ export default class MyGame extends ScriptComponent {
       <label>Colore Key <input id="s-col" type="color" value="#00ff00"></label>
       <label>Tolleranza <input id="s-tol" type="range" min="10" max="180" value="75"></label>
       <label>Soglia Mic <input id="s-mth" type="range" min="2" max="60" value="12"></label>
+      <label>Coda Voce (ms) <input id="s-mhd" type="range" min="100" max="800" step="20" value="260"></label>
       <label class="chk"><input id="s-az" type="checkbox" checked> Auto-Zoom Random</label>
       <label class="chk"><input id="s-bdg" type="checkbox"> Mostra Etichette</label>
     `;
@@ -1207,6 +1211,7 @@ export default class MyGame extends ScriptComponent {
     set.querySelector("#s-col")!.addEventListener("input", (e) => { this.settings.chromaColor = (e.target as HTMLInputElement).value; syncSet(); });
     set.querySelector("#s-tol")!.addEventListener("input", (e) => { this.settings.chromaTolerance = Number((e.target as HTMLInputElement).value); syncSet(); });
     set.querySelector("#s-mth")!.addEventListener("input", (e) => { this.mic.threshold = Number((e.target as HTMLInputElement).value); });
+    set.querySelector("#s-mhd")!.addEventListener("input", (e) => { this.mic.holdMs = Number((e.target as HTMLInputElement).value); });
     set.querySelector("#s-az")!.addEventListener("change", (e) => { this.settings.autoZoom = (e.target as HTMLInputElement).checked; syncSet(); });
     set.querySelector("#s-bdg")!.addEventListener("change", (e) => { this.settings.showBadges = (e.target as HTMLInputElement).checked; syncSet(); });
 
@@ -1595,7 +1600,7 @@ export default class MyGame extends ScriptComponent {
         }
         if (!lSpeaking && !wSpeaking) {
           if (!this.zoom.silentSinceTs) this.zoom.silentSinceTs = now;
-          else if (now - this.zoom.silentSinceTs > 1400) {
+          else if (now - this.zoom.silentSinceTs > 500) {
             this.stopZoom(true);
             return;
           }
