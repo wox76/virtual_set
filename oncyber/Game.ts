@@ -508,10 +508,20 @@ export default class MyGame extends ScriptComponent {
 
   private mountSplash() {
     if (this.initialized || this.disposed) return;
+    if (!document.getElementById(SPLASH_STYLE_ID)) {
+      const st = document.createElement("style");
+      st.id = SPLASH_STYLE_ID;
+      st.textContent = `
+        @keyframes vs-pulse{0%,100%{transform:scale(1);opacity:.96}50%{transform:scale(1.04);opacity:1}}
+        #${SPLASH_ID}{position:fixed;inset:0;width:100vw;height:100vh;z-index:1;pointer-events:none;display:flex;align-items:center;justify-content:center;background:#0b0e14 url("${ASSETS.background}") center/cover no-repeat}
+        #${SPLASH_ID} .vs-enter-cta{padding:22px 46px;border-radius:999px;background:rgba(10,14,22,.74);border:2px solid rgba(255,255,255,.32);backdrop-filter:blur(10px);box-shadow:0 16px 48px rgba(0,0,0,.6);color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:clamp(28px,4.5vw,56px);font-weight:800;letter-spacing:.02em;text-align:center;text-shadow:0 4px 20px rgba(0,0,0,.65);animation:vs-pulse 2s ease-in-out infinite;user-select:none}
+      `;
+      document.head.appendChild(st);
+    }
     if (!document.getElementById(SPLASH_ID)) {
       const el = document.createElement("div");
       el.id = SPLASH_ID;
-      el.style.cssText = `position:fixed;inset:0;width:100vw;height:100vh;z-index:1;pointer-events:none;background:#0b0e14 url("${ASSETS.background}") center/cover no-repeat`;
+      el.innerHTML = `<div class="vs-enter-cta">Clicca per entrare</div>`;
       document.body.appendChild(el);
     }
   }
