@@ -22,7 +22,7 @@ interface SceneSettings {
 
 const BASE_URL = "https://raw.githubusercontent.com/wox76/virtual_set/main/";
 const WOX_USER = "@andrearotondo";
-const LUXEN_USER = "Luxen_presentatore";
+const LUXEN_USERS = ["@LuxenLab", "Luxen_presentatore"];
 
 const ASSETS = {
   background: `${BASE_URL}background.jpg`,
@@ -1255,7 +1255,7 @@ export default class MyGame extends ScriptComponent {
     const ids = [...this.extractNameIds(p), norm(p.userId)].filter(Boolean);
     for (const n of ids) {
       if (n === norm(WOX_USER)) return "wox";
-      if (n === norm(LUXEN_USER)) return "luxen";
+      if (LUXEN_USERS.some((u) => n === norm(u))) return "luxen";
     }
     return "spectator";
   }
