@@ -575,6 +575,12 @@ export default class MyGame extends ScriptComponent {
     this.preserveVoiceUI();
     this.unlockMediaOnEnter();
     this.autoEnableNativeVoiceMic();
+    try {
+      if (!document.fullscreenElement) {
+        const el = document.documentElement as any;
+        (el.requestFullscreen?.() || el.webkitRequestFullscreen?.())?.catch?.(() => {});
+      }
+    } catch {}
     try { (screen as any)?.orientation?.lock?.("landscape")?.catch?.(() => {}); } catch {}
   };
 
