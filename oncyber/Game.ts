@@ -1428,6 +1428,7 @@ export default class MyGame extends ScriptComponent {
         <span id="vs-regia-part-txt">1 partecipante</span>
       </div>
       <button id="b-room" class="vs-btn vs-room" title="Apri o chiudi l'accesso alla stanza per gli spettatori">🔒 Stanza: CHIUSA</button>
+      <button id="b-intro" class="vs-btn vs-share" style="justify-content:center;font-weight:700" title="Avvia o ferma la INTRO a tutto schermo">🎬 AVVIA INTRO</button>
       <div class="vs-grp">
         <button id="b-auto" class="vs-btn vs-auto active">A Auto-Voice</button>
         <button id="b-lux" class="vs-btn">1 Luxen</button>
@@ -1436,7 +1437,6 @@ export default class MyGame extends ScriptComponent {
         <button id="b-stand" class="vs-btn">0 Wait / Silenzio</button>
       </div>
       <div class="vs-grp">
-        <button id="b-intro" class="vs-btn vs-share" title="Avvia o ferma la INTRO a tutto schermo">🎬 INTRO</button>
         <button id="b-share" class="vs-btn vs-share" title="Condividi schermo (C)">C Condividi Schermo</button>
         <button id="b-zoom" class="vs-btn vs-both">Z Zoom</button>
         <button id="b-fps" class="vs-btn">FPS Reduce: OFF</button>
