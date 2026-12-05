@@ -31,7 +31,6 @@ const LUXEN_USERS = ["@LuxenLab", "Luxen_presentatore"];
 const ASSETS = {
   background: `${BASE_URL}background.jpg`,
   attendono: [
-    `${BASE_URL}asset/luxen_wox_attendono01.mp4`,
     `${BASE_URL}asset/luxen_wox_attendono02.mp4`,
     `${BASE_URL}asset/luxen_wox_attendono03.mp4`,
     `${BASE_URL}asset/luxen_wox_attendono04.mp4`,
