@@ -475,6 +475,7 @@ export default class MyGame extends ScriptComponent {
   private stagePartEl: HTMLElement | null = null;
   private closedGateEl: HTMLElement | null = null;
   private roomOpen = false;
+  private muteAll = false;
   private receivedRoomOpenState = false;
   private lastParticipantCount = -1;
   private luxen: CharacterPlayer | null = null;
@@ -712,6 +713,7 @@ export default class MyGame extends ScriptComponent {
       if (!this.boundAgora) this.bindAgora();
       this.syncAgoraStreamsFromScene();
       this.ensureAgoraRemoteAudioPlaying();
+      if (this.muteAll && !this.isPresenter) this.applyMuteAll();
       this.refreshRole();
       this.updateParticipantCount();
       this.positionStagePart();
@@ -1186,6 +1188,10 @@ export default class MyGame extends ScriptComponent {
           }
           this.updateRoomGate();
           this.updateRegiaBtns();
+        } else if (p.type === "vs_mute_all") {
+          this.muteAll = Boolean(p.muted);
+          this.applyMuteAll();
+          this.updateRegiaBtns();
         } else if (p.type === "vs_sync_req" && this.isPresenter) {
           this.broadcastSnapshot();
         } else if (p.type === "vs_state") {
@@ -1196,6 +1202,10 @@ export default class MyGame extends ScriptComponent {
               try { localStorage.setItem("vs_room_open", this.roomOpen ? "1" : "0"); } catch {}
             }
             this.updateRoomGate();
+          }
+          if (typeof p.muteAll === "boolean") {
+            this.muteAll = p.muteAll;
+            this.applyMuteAll();
           }
           this.luxenMode = p.lm || "auto";
           this.woxMode = p.wm || "auto";
@@ -1287,6 +1297,7 @@ export default class MyGame extends ScriptComponent {
     this.sendRoom({
       type: "vs_state",
       roomOpen: this.roomOpen,
+      muteAll: this.muteAll,
       lm: this.luxenMode,
       wm: this.woxMode,
       lv: this.luxenVoice,
@@ -1571,6 +1582,7 @@ export default class MyGame extends ScriptComponent {
         <span id="vs-regia-part-txt">1 partecipante</span>
       </div>
       <button id="b-room" class="vs-btn vs-room" title="Apri o chiudi l'accesso alla stanza per gli spettatori">🔒 Stanza: CHIUSA</button>
+      <button id="b-mute-all" class="vs-btn vs-room" title="Muta/Smuta il microfono di tutti gli spettatori">🔊 Mute All: OFF</button>
       <button id="b-intro" class="vs-btn vs-share" style="justify-content:center;font-weight:700" title="Avvia o ferma la INTRO a tutto schermo">🎬 AVVIA INTRO</button>
       <div class="vs-grp">
         <button id="b-auto" class="vs-btn vs-auto active">A Auto-Voice</button>
@@ -1616,6 +1628,7 @@ export default class MyGame extends ScriptComponent {
     this.settingsEl = set;
 
     bar.querySelector("#b-room")!.addEventListener("click", () => this.setRoomOpen(!this.roomOpen));
+    bar.querySelector("#b-mute-all")!.addEventListener("click", () => this.setMuteAll(!this.muteAll));
     bar.querySelector("#b-auto")!.addEventListener("click", () => this.setModes("auto", "auto"));
     bar.querySelector("#b-lux")!.addEventListener("click", () => this.setModes("manual_speak", "manual_stand"));
     bar.querySelector("#b-wox")!.addEventListener("click", () => this.setModes("manual_stand", "manual_speak"));
@@ -2553,12 +2566,57 @@ export default class MyGame extends ScriptComponent {
     this.stagePartEl?.classList.toggle("vs-hidden", blocked || !this.settings.showParticipants);
   }
 
+  private setMuteAll(muted: boolean) {
+    if (!this.isPresenter) return;
+    this.muteAll = Boolean(muted);
+    this.updateRegiaBtns();
+    this.sendRoom({ type: "vs_mute_all", muted: this.muteAll });
+  }
+
+  private applyMuteAll() {
+    if (this.isPresenter || !this.muteAll) return;
+    try {
+      const agora = this.boundAgora;
+      if (agora) {
+        if (typeof agora.muteAudio === "function") agora.muteAudio();
+        else if (typeof agora.disableAudio === "function") agora.disableAudio();
+        else if (typeof agora.setAudioMuted === "function") agora.setAudioMuted(true);
+        else if (typeof agora.setMuted === "function") agora.setMuted(true);
+        const localTrack = agora.localAudioTrack || agora.audioTrack || agora.tracks?.audio;
+        if (localTrack) {
+          if (typeof localTrack.setMuted === "function") localTrack.setMuted(true);
+          else if (typeof localTrack.setEnabled === "function") localTrack.setEnabled(false);
+        }
+      }
+      // Fallback DOM: se il pulsante microfono nativo risulta attivo, cliccalo per mutarlo
+      const btns = Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[];
+      for (const btn of btns) {
+        if (btn.closest(`#${ROOT_ID},#${REGIA_ID},#${SETTINGS_ID},#${FLOAT_ID}`)) continue;
+        const label = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.textContent || ""}`.toLowerCase();
+        if (!/(mic|microfon|voice|audio|mute|unmute)/.test(label)) continue;
+        if (/screen|share|condividi/.test(label)) continue;
+        const isActive =
+          btn.getAttribute("aria-pressed") === "true" ||
+          (/\bmute\b/.test(label) && !/unmute|muted/.test(label));
+        if (isActive) {
+          btn.click();
+          break;
+        }
+      }
+    } catch {}
+  }
+
   private updateRegiaBtns() {
     if (!this.regiaEl) return;
     const roomBtn = this.regiaEl.querySelector("#b-room");
     if (roomBtn) {
       roomBtn.classList.toggle("open", this.roomOpen);
       roomBtn.textContent = this.roomOpen ? "🔓 Stanza: APERTA" : "🔒 Stanza: CHIUSA";
+    }
+    const muteAllBtn = this.regiaEl.querySelector("#b-mute-all");
+    if (muteAllBtn) {
+      muteAllBtn.classList.toggle("active", this.muteAll);
+      muteAllBtn.textContent = this.muteAll ? "🔇 Mute All: ON" : "🔊 Mute All: OFF";
     }
     this.regiaEl.querySelector("#b-auto")?.classList.toggle("active", this.luxenMode === "auto" && this.woxMode === "auto");
     this.regiaEl.querySelector("#b-lux")?.classList.toggle("active", this.luxenMode === "manual_speak" && this.woxMode === "manual_stand");
