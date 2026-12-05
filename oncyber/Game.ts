@@ -575,6 +575,7 @@ export default class MyGame extends ScriptComponent {
     this.preserveVoiceUI();
     this.unlockMediaOnEnter();
     this.autoEnableNativeVoiceMic();
+    try { (screen as any)?.orientation?.lock?.("landscape")?.catch?.(() => {}); } catch {}
   };
 
   private unlockMediaOnEnter() {
@@ -1268,7 +1269,7 @@ export default class MyGame extends ScriptComponent {
     const s = document.createElement("style");
     s.id = STYLE_ID;
     s.textContent = `
-      #${ROOT_ID}{--h:100%;--lx:0%;--wx:0%;position:fixed;inset:0;width:100vw;height:100vh;z-index:1;display:flex;flex-direction:column;background:#0b0e14;color:#eef2f7;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
+      #${ROOT_ID}{--h:100%;--lx:0%;--wx:0%;position:fixed;inset:0;width:100vw;height:100vh;width:100dvw;height:100dvh;z-index:1;display:flex;flex-direction:column;background:#0b0e14;color:#eef2f7;font-family:system-ui,sans-serif;overflow:hidden;user-select:none}
       #${ROOT_ID} *,#${REGIA_ID} *,#${SETTINGS_ID} *{box-sizing:border-box}
       #${ROOT_ID} .vs-stage{position:relative;flex:1;min-height:0;width:100%;overflow:hidden;background:#000}
       #${ROOT_ID} .vs-bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1;pointer-events:none}
@@ -1284,7 +1285,21 @@ export default class MyGame extends ScriptComponent {
       #${ROOT_ID} .vs-l .vs-badge{left:12px} #${ROOT_ID} .vs-r .vs-badge{right:12px}
       #${ROOT_ID} .vs-l[data-state="speak"] .vs-badge{background:rgba(59,130,246,.88)}
       #${ROOT_ID} .vs-r[data-state="speak"] .vs-badge{background:rgba(249,115,22,.88)}
-      #${ROOT_ID} .vs-zoom{position:absolute;inset:0;width:100%;height:100%;z-index:8;pointer-events:none;overflow:hidden}
+      #${ROOT_ID} .vs-zoom{position:absolute;inset:0;width:100%;height:100%;z-index:8;pointer-events:none;overflow:hidden;background:#000}
+      #${ROOT_ID} .vs-zoom .vs-cv{object-fit:contain;object-position:center center}
+      #vs-rotate-gate{display:none;position:fixed;inset:0;width:100dvw;height:100dvh;z-index:2147483647;background:rgba(8,11,18,.96);backdrop-filter:blur(12px);color:#fff;font-family:system-ui,sans-serif;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:28px;text-align:center;user-select:none}
+      @keyframes vs-rot-phone{0%,15%{transform:rotate(0deg)}55%,85%{transform:rotate(-90deg)}100%{transform:rotate(0deg)}}
+      #vs-rotate-gate .vs-rot-ico{font-size:56px;animation:vs-rot-phone 2.4s ease-in-out infinite;display:inline-block}
+      #vs-rotate-gate .vs-rot-ttl{font-size:20px;font-weight:800;letter-spacing:.01em}
+      #vs-rotate-gate .vs-rot-sub{font-size:14px;color:rgba(255,255,255,.78);max-width:300px;line-height:1.45}
+      @media (max-width: 900px) and (orientation: portrait) and (pointer: coarse){
+        #vs-rotate-gate{display:flex}
+      }
+      @media (max-height: 540px) and (orientation: landscape){
+        #${ROOT_ID} .vs-cv{object-fit:contain}
+        #${ROOT_ID} .vs-bg{object-fit:cover}
+        #${STAGE_PART_ID}{top:8px;right:12px;height:26px;font-size:11px;padding:0 9px}
+      }
       #${ROOT_ID} .vs-zoom .vs-badge{left:50%;transform:translateX(-50%);background:rgba(168,85,247,.88)}
       #${ROOT_ID}.vs-zoom-active .vs-slot{visibility:hidden!important}
       #${ROOT_ID} .vs-screen{position:absolute;inset:0;z-index:15;background:#000;display:flex;align-items:center;justify-content:center;pointer-events:none}
@@ -1361,6 +1376,11 @@ export default class MyGame extends ScriptComponent {
           <canvas id="vs-screen-canvas"></canvas>
         </div>
       </main>
+      <div id="vs-rotate-gate" aria-live="polite">
+        <div class="vs-rot-ico">📱</div>
+        <div class="vs-rot-ttl">Ruota il telefono in orizzontale</div>
+        <div class="vs-rot-sub">Per vedere al meglio lo studio virtuale, tieni il dispositivo in modalità orizzontale.</div>
+      </div>
     `;
     document.body.appendChild(r);
     this.rootEl = r;
