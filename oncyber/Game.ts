@@ -475,6 +475,7 @@ export default class MyGame extends ScriptComponent {
   private stagePartEl: HTMLElement | null = null;
   private closedGateEl: HTMLElement | null = null;
   private roomOpen = false;
+  private receivedRoomOpenState = false;
   private lastParticipantCount = -1;
   private luxen: CharacterPlayer | null = null;
   private wox: CharacterPlayer | null = null;
@@ -1178,14 +1179,22 @@ export default class MyGame extends ScriptComponent {
             this.stopZoom(false);
           }
         } else if (p.type === "vs_room_open") {
+          this.receivedRoomOpenState = true;
           this.roomOpen = Boolean(p.open);
+          if (this.isPresenter) {
+            try { localStorage.setItem("vs_room_open", this.roomOpen ? "1" : "0"); } catch {}
+          }
           this.updateRoomGate();
           this.updateRegiaBtns();
         } else if (p.type === "vs_sync_req" && this.isPresenter) {
           this.broadcastSnapshot();
         } else if (p.type === "vs_state") {
           if (typeof p.roomOpen === "boolean") {
+            this.receivedRoomOpenState = true;
             this.roomOpen = p.roomOpen;
+            if (this.isPresenter) {
+              try { localStorage.setItem("vs_room_open", this.roomOpen ? "1" : "0"); } catch {}
+            }
             this.updateRoomGate();
           }
           this.luxenMode = p.lm || "auto";
@@ -2011,7 +2020,18 @@ export default class MyGame extends ScriptComponent {
     const prevResolved = this.roleResolved;
     this.localRole = r;
     this.isPresenter = r === "wox" || r === "luxen";
-    if (this.isPresenter) this.autoEnableNativeVoiceMic();
+    if (this.isPresenter) {
+      if (!this.receivedRoomOpenState) {
+        try {
+          if (localStorage.getItem("vs_room_open") === "1") {
+            this.roomOpen = true;
+            this.updateRoomGate();
+            this.updateRegiaBtns();
+          }
+        } catch {}
+      }
+      this.autoEnableNativeVoiceMic();
+    }
     if (this.isPresenter || hasReadableName || this.started) this.roleResolved = true;
     document.body.classList.toggle("vs-presenter", this.isPresenter);
     document.body.classList.toggle("vs-pending", !this.roleResolved);
@@ -2519,7 +2539,9 @@ export default class MyGame extends ScriptComponent {
 
   private setRoomOpen(open: boolean) {
     if (!this.isPresenter) return;
+    this.receivedRoomOpenState = true;
     this.roomOpen = Boolean(open);
+    try { localStorage.setItem("vs_room_open", this.roomOpen ? "1" : "0"); } catch {}
     this.updateRoomGate();
     this.updateRegiaBtns();
     this.sendRoom({ type: "vs_room_open", open: this.roomOpen });
