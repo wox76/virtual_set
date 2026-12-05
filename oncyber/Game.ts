@@ -516,6 +516,7 @@ export default class MyGame extends ScriptComponent {
 
   // Screen share nativo di Oncyber (Agora)
   private boundAgora: any = null;
+  private autoVoiceTriggered = false;
   private agoraScreenVideos = new Map<string, HTMLVideoElement>();
   private screenCanvas: HTMLCanvasElement | null = null;
   private screenLayer: HTMLElement | null = null;
@@ -572,7 +573,70 @@ export default class MyGame extends ScriptComponent {
     this.bindAgora();
     this.bindRoom();
     this.preserveVoiceUI();
+    this.unlockMediaOnEnter();
+    this.autoEnableNativeVoiceMic();
   };
+
+  private unlockMediaOnEnter() {
+    // Sblocca subito audio/video del browser al click su "Clicca per entrare" (sia spettatori che presentatori)
+    try {
+      this.luxen?.ensurePlaying();
+      this.wox?.ensurePlaying();
+      if (this.zoom.active && this.zoomVideo?.src && this.zoomVideo.paused) {
+        this.zoomVideo.play().catch(() => {});
+      }
+      if (this.mic.ctx && this.mic.ctx.state === "suspended") {
+        this.mic.ctx.resume().catch(() => {});
+      }
+      document.querySelectorAll("audio").forEach((a) => {
+        try {
+          if (a.paused && (a.srcObject || a.src)) a.play().catch(() => {});
+        } catch {}
+      });
+    } catch {}
+  }
+
+  private autoEnableNativeVoiceMic() {
+    if (!this.started || !this.isPresenter || this.autoVoiceTriggered || this.disposed) return;
+    this.autoVoiceTriggered = true;
+
+    // 1. Avvia Auto-Mic per le animazioni se non già attivo
+    if (!this.mic.active && !this.mic.starting) {
+      this.startMic();
+    }
+
+    // 2. Prova ad attivare il microfono nativo Voice Chat di Oncyber (Agora / Stream)
+    const tryEnable = () => {
+      if (this.disposed || !this.isPresenter) return;
+      try {
+        const agora = this.boundAgora;
+        if (agora) {
+          if (typeof agora.unmuteAudio === "function") { agora.unmuteAudio(); return; }
+          if (typeof agora.enableAudio === "function") { agora.enableAudio(); return; }
+          if (typeof agora.setAudioMuted === "function") { agora.setAudioMuted(false); return; }
+          if (typeof agora.setMuted === "function") { agora.setMuted(false); return; }
+        }
+        // Fallback: cerca il pulsante microfono nativo nella barra di Oncyber se è attualmente mutato/spento
+        const btns = Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[];
+        for (const btn of btns) {
+          if (btn.closest(`#${ROOT_ID},#${REGIA_ID},#${SETTINGS_ID},#${FLOAT_ID}`)) continue;
+          const label = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.textContent || ""}`.toLowerCase();
+          if (!/(mic|microfon|voice|audio|mute|unmute)/.test(label)) continue;
+          if (/screen|share|condividi/.test(label)) continue;
+          const isMuted =
+            btn.getAttribute("aria-pressed") === "false" ||
+            /unmute|attiva|muted|off|disattiv/.test(label);
+          if (isMuted) {
+            btn.click();
+            return;
+          }
+        }
+      } catch {}
+    };
+
+    tryEnable();
+    setTimeout(tryEnable, 900);
+  }
 
   private mountSplash() {
     if (this.initialized || this.disposed) return;
@@ -1875,6 +1939,7 @@ export default class MyGame extends ScriptComponent {
     const prevResolved = this.roleResolved;
     this.localRole = r;
     this.isPresenter = r === "wox" || r === "luxen";
+    if (this.isPresenter) this.autoEnableNativeVoiceMic();
     if (this.isPresenter || hasReadableName || this.started) this.roleResolved = true;
     document.body.classList.toggle("vs-presenter", this.isPresenter);
     document.body.classList.toggle("vs-pending", !this.roleResolved);
