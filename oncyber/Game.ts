@@ -678,14 +678,15 @@ export default class MyGame extends ScriptComponent {
     st.id = SPLASH_STYLE_ID;
     st.textContent = `
       @keyframes vs-pulse{0%,100%{transform:scale(1);opacity:.96}50%{transform:scale(1.04);opacity:1}}
-      #${SPLASH_ID}{position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;pointer-events:none;display:flex;align-items:center;justify-content:center;background:#0b0e14 url("${ASSETS.background}") center/cover no-repeat}
+      #${SPLASH_ID}{position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483647;pointer-events:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;padding:24px;background:#0b0e14 url("${ASSETS.background}") center/cover no-repeat}
       #${SPLASH_ID} .vs-enter-cta{padding:22px 48px;border-radius:999px;background:rgba(10,14,22,.78);border:2px solid rgba(255,255,255,.38);backdrop-filter:blur(10px);box-shadow:0 16px 48px rgba(0,0,0,.65);color:#fff;font-family:system-ui,-apple-system,sans-serif;font-size:clamp(30px,5vw,60px);font-weight:800;letter-spacing:.02em;text-align:center;text-shadow:0 4px 20px rgba(0,0,0,.7);animation:vs-pulse 2s ease-in-out infinite;pointer-events:none;user-select:none}
+      #${SPLASH_ID} .vs-enter-hint{padding:12px 24px;border-radius:14px;background:rgba(10,14,22,.82);border:1px solid rgba(255,255,255,.28);backdrop-filter:blur(8px);box-shadow:0 8px 28px rgba(0,0,0,.55);color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;font-size:clamp(14px,2.2vw,20px);font-weight:700;text-align:center;max-width:640px;line-height:1.4;pointer-events:none;user-select:none}
     `;
     document.head.appendChild(st);
 
     const el = document.createElement("div");
     el.id = SPLASH_ID;
-    el.innerHTML = `<div class="vs-enter-cta">Clicca per entrare</div>`;
+    el.innerHTML = `<div class="vs-enter-cta">Clicca per entrare</div><div class="vs-enter-hint">🎙️ Una volta dentro, premi il bottone MICROFONO in basso a sinistra per sentire l'audio e parlare</div>`;
     document.body.appendChild(el);
   }
 
