@@ -3,7 +3,7 @@ import { ScriptComponent, World, Components } from "@awe/scripting";
 
 type CharKey = "luxen" | "wox";
 type AnimState = "speak" | "stand" | "wait";
-type FullscreenKind = "attendono" | "zoom" | "campomedio";
+type FullscreenKind = "attendono" | "zoom" | "campomedio" | "intro";
 type Role = "luxen" | "wox" | "spectator";
 type Mode = "auto" | "manual_speak" | "manual_stand";
 
@@ -30,6 +30,7 @@ const LUXEN_USERS = ["@LuxenLab", "Luxen_presentatore"];
 
 const ASSETS = {
   background: `${BASE_URL}background.jpg`,
+  intro: [`${BASE_URL}asset/puntigeek_intro.mp4`],
   attendono: [
     `${BASE_URL}asset/luxen_wox_attendono02.mp4`,
     `${BASE_URL}asset/luxen_wox_attendono03.mp4`,
@@ -1065,8 +1066,8 @@ export default class MyGame extends ScriptComponent {
           this.shuffle(false);
         } else if (p.type === "vs_zoom") {
           const kind: FullscreenKind =
-            p.kind === "attendono" || p.kind === "campomedio" || p.kind === "zoom" ? p.kind : "zoom";
-          if (p.active && (kind === "attendono" || p.ch === "luxen" || p.ch === "wox")) {
+            p.kind === "attendono" || p.kind === "campomedio" || p.kind === "zoom" || p.kind === "intro" ? p.kind : "zoom";
+          if (p.active && (kind === "attendono" || kind === "intro" || p.ch === "luxen" || p.ch === "wox")) {
             const ch: CharKey = p.ch === "wox" ? "wox" : "luxen";
             this.startZoom(ch, Number(p.clipIdx) || 0, Number(p.seq) || 0, false, Boolean(p.manual), kind, Number(p.startOffset) || 0);
           } else {
@@ -1099,10 +1100,10 @@ export default class MyGame extends ScriptComponent {
           this.updateRegiaBtns();
           if (p.zoom?.active) {
             const kind: FullscreenKind =
-              p.zoom.kind === "attendono" || p.zoom.kind === "campomedio" || p.zoom.kind === "zoom"
+              p.zoom.kind === "attendono" || p.zoom.kind === "campomedio" || p.zoom.kind === "zoom" || p.zoom.kind === "intro"
                 ? p.zoom.kind
                 : "zoom";
-            if (kind === "attendono" || p.zoom.ch === "luxen" || p.zoom.ch === "wox") {
+            if (kind === "attendono" || kind === "intro" || p.zoom.ch === "luxen" || p.zoom.ch === "wox") {
               const ch: CharKey = p.zoom.ch === "wox" ? "wox" : "luxen";
               if (!this.zoom.active || this.zoom.seq !== Number(p.zoom.seq)) {
                 this.startZoom(ch, Number(p.zoom.clipIdx) || 0, Number(p.zoom.seq) || 0, false, Boolean(p.zoom.manual), kind, Number(p.zoom.startOffset) || 0);
@@ -1435,6 +1436,7 @@ export default class MyGame extends ScriptComponent {
         <button id="b-stand" class="vs-btn">0 Wait / Silenzio</button>
       </div>
       <div class="vs-grp">
+        <button id="b-intro" class="vs-btn vs-share" title="Avvia o ferma la INTRO a tutto schermo">🎬 INTRO</button>
         <button id="b-share" class="vs-btn vs-share" title="Condividi schermo (C)">C Condividi Schermo</button>
         <button id="b-zoom" class="vs-btn vs-both">Z Zoom</button>
         <button id="b-fps" class="vs-btn">FPS Reduce: OFF</button>
@@ -1476,6 +1478,7 @@ export default class MyGame extends ScriptComponent {
     bar.querySelector("#b-wox")!.addEventListener("click", () => this.setModes("manual_stand", "manual_speak"));
     bar.querySelector("#b-both")!.addEventListener("click", () => this.setModes("manual_speak", "manual_speak"));
     bar.querySelector("#b-stand")!.addEventListener("click", () => this.setModes("manual_stand", "manual_stand"));
+    bar.querySelector("#b-intro")!.addEventListener("click", () => this.toggleIntro());
     bar.querySelector("#b-share")!.addEventListener("click", () => this.triggerScreenShare());
     bar.querySelector("#b-zoom")!.addEventListener("click", () => this.toggleManualZoom());
     bar.querySelector("#b-mic")!.addEventListener("click", () => (this.mic.active ? this.stopMic() : this.startMic()));
@@ -2052,6 +2055,16 @@ export default class MyGame extends ScriptComponent {
     this.startZoom("luxen", clipIdx, this.zoom.seq, send, false, "attendono");
   }
 
+  private toggleIntro() {
+    if (!this.isPresenter) return;
+    if (this.zoom.active && this.zoom.kind === "intro") {
+      this.stopZoom(true);
+      return;
+    }
+    this.zoom.seq++;
+    this.startZoom("luxen", 0, this.zoom.seq, true, true, "intro", 0);
+  }
+
   private toggleManualZoom() {
     if (!this.isPresenter) return;
     if (this.zoom.active && this.zoom.kind !== "attendono") {
@@ -2076,11 +2089,12 @@ export default class MyGame extends ScriptComponent {
     startOffset = 0
   ) {
     if (this.disposed || !this.zoomVideo || !this.zoomLayer || !this.zoomCanvas) return;
-    const list = kind === "attendono" ? ASSETS.attendono : ASSETS[ch]?.[kind];
+    const list =
+      kind === "intro" ? ASSETS.intro : kind === "attendono" ? ASSETS.attendono : ASSETS[ch]?.[kind];
     if (!list || !list.length) return;
     const safeIdx = ((clipIdx % list.length) + list.length) % list.length;
     const clipUrl = list[safeIdx];
-    const safeOffset = kind === "attendono" ? 0 : Math.max(0, Math.min(4, Number(startOffset) || 0));
+    const safeOffset = kind === "attendono" || kind === "intro" ? 0 : Math.max(0, Math.min(4, Number(startOffset) || 0));
 
     const tk = ++this.zoom.token;
     this.zoom.active = true;
@@ -2092,11 +2106,8 @@ export default class MyGame extends ScriptComponent {
     this.zoom.seq = Math.max(this.zoom.seq, seq);
     this.zoom.manual = manual;
     this.zoom.silentSinceTs = 0;
-    if (kind === "attendono") {
-      this.regiaEl?.querySelector("#b-zoom")?.classList.remove("active");
-    } else {
-      this.regiaEl?.querySelector("#b-zoom")?.classList.add("active");
-    }
+    this.regiaEl?.querySelector("#b-intro")?.classList.toggle("active", kind === "intro");
+    this.regiaEl?.querySelector("#b-zoom")?.classList.toggle("active", kind === "zoom" || kind === "campomedio");
 
     if (send) {
       this.sendRoom({
@@ -2123,7 +2134,9 @@ export default class MyGame extends ScriptComponent {
         this.rootEl?.classList.add("vs-zoom-active");
         if (this.zoomBadge) {
           this.zoomBadge.textContent =
-            kind === "attendono"
+            kind === "intro"
+              ? "PUNTIGEEK · INTRO"
+              : kind === "attendono"
               ? "STUDIO · ATTESA"
               : kind === "campomedio"
               ? `${ch.toUpperCase()} · CAMPO MEDIO`
@@ -2134,18 +2147,31 @@ export default class MyGame extends ScriptComponent {
 
     const startPlay = () => {
       if (this.disposed || tk !== this.zoom.token) return;
+      v.muted = kind !== "intro";
       const p = v.play();
-      if (p?.then) p.then(reveal).catch(reveal);
-      else reveal();
+      if (p?.then) {
+        p.then(reveal).catch(() => {
+          if (this.disposed || tk !== this.zoom.token) return;
+          if (!v.muted) {
+            // Fallback se il browser blocca autoplay con audio per uno spettatore
+            v.muted = true;
+            v.play().then(reveal).catch(reveal);
+          } else {
+            reveal();
+          }
+        });
+      } else {
+        reveal();
+      }
     };
 
     const seekAndPlay = () => {
       if (this.disposed || tk !== this.zoom.token) return;
-      // Per attendono (15s tutto schermo) riproduci dall'inizio completo;
+      // Per intro e attendono riproduci dall'inizio completo;
       // per zoom/campomedio parti da un offset casuale 0..4s lasciando almeno ~2s di clip
       const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 1;
       const s =
-        kind === "attendono"
+        kind === "attendono" || kind === "intro"
           ? 0
           : Math.min(this.trim.start + safeOffset, Math.max(this.trim.start, dur - Math.max(2.0, this.trim.end + 0.5)));
       if (v.seeking || Math.abs(v.currentTime - s) > 0.02) {
@@ -2173,10 +2199,14 @@ export default class MyGame extends ScriptComponent {
     // Mantieni la vista generale (speak a 2) per almeno 4.5s prima di tornare a zoom/campo medio
     this.zoom.speakViewUntilTs = performance.now() + 4500;
 
-    if (this.zoomVideo) this.zoomVideo.pause();
+    if (this.zoomVideo) {
+      this.zoomVideo.pause();
+      this.zoomVideo.muted = true;
+    }
     this.zoomLayer?.classList.add("vs-hidden");
     this.rootEl?.classList.remove("vs-zoom-active");
     this.regiaEl?.querySelector("#b-zoom")?.classList.remove("active");
+    this.regiaEl?.querySelector("#b-intro")?.classList.remove("active");
 
     if (send && wasActive) {
       this.zoom.seq++;
@@ -2284,7 +2314,7 @@ export default class MyGame extends ScriptComponent {
           this.drawZoomFrame(v);
         }
       }
-      const endMargin = this.zoom.kind === "attendono" ? 0.05 : this.trim.end;
+      const endMargin = this.zoom.kind === "attendono" || this.zoom.kind === "intro" ? 0.05 : this.trim.end;
       if (v.ended || (!v.paused && isFinite(v.duration) && v.duration - v.currentTime <= endMargin)) {
         this.onFullscreenClipEnded();
         return;
