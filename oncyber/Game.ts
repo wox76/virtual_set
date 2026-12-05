@@ -594,6 +594,31 @@ export default class MyGame extends ScriptComponent {
           if (a.paused && (a.srcObject || a.src)) a.play().catch(() => {});
         } catch {}
       });
+      this.ensureAgoraRemoteAudioPlaying();
+    } catch {}
+  }
+
+  private ensureAgoraRemoteAudioPlaying() {
+    try {
+      const client = this.boundAgora?.client;
+      const remoteUsers = client?.remoteUsers;
+      if (Array.isArray(remoteUsers)) {
+        for (const u of remoteUsers) {
+          try {
+            if (u?.hasAudio && u?.audioTrack && typeof u.audioTrack.play === "function") {
+              if (!u.audioTrack.isPlaying) u.audioTrack.play();
+            }
+          } catch {}
+        }
+      }
+      // Assicura che eventuali <audio> creati da Agora non siano mutati o in pausa
+      document.querySelectorAll("audio").forEach((a) => {
+        try {
+          if (a.muted) a.muted = false;
+          if (a.volume < 1) a.volume = 1;
+          if (a.paused && (a.srcObject || a.src)) a.play().catch(() => {});
+        } catch {}
+      });
     } catch {}
   }
 
@@ -678,6 +703,7 @@ export default class MyGame extends ScriptComponent {
       if (!this.boundRoom) this.bindRoom();
       if (!this.boundAgora) this.bindAgora();
       this.syncAgoraStreamsFromScene();
+      this.ensureAgoraRemoteAudioPlaying();
       this.refreshRole();
       this.updateParticipantCount();
       this.positionStagePart();
@@ -744,6 +770,7 @@ export default class MyGame extends ScriptComponent {
         this.zoomVideo.play().catch(() => {});
       }
       if (this.isPresenter && this.mic.needsGesture) this.startMic();
+      this.ensureAgoraRemoteAudioPlaying();
     };
     window.addEventListener("pointerdown", unlock, { capture: true });
     window.addEventListener("keydown", unlock, { capture: true });
