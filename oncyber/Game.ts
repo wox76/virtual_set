@@ -552,7 +552,7 @@ export default class MyGame extends ScriptComponent {
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
       : `vs_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
-  private presencePeers = new Map<string, number>();
+  private presencePeers = new Map<string, { ts: number; sid?: string }>();
   private presenceTimer: number | null = null;
   private lockedPos: { x: number; y: number; z: number } | null = null;
   private cleanups: Array<() => void> = [];
@@ -1092,11 +1092,16 @@ export default class MyGame extends ScriptComponent {
 
         if (p.type === "vs_ping" || p.type === "vs_pong") {
           if (typeof p.pid === "string" && p.pid) {
-            this.presencePeers.set(p.pid, Date.now());
+            const sid =
+              (typeof p.sid === "string" && p.sid) ||
+              (typeof p.from?.sessionId === "string" && p.from.sessionId) ||
+              undefined;
+            this.presencePeers.set(p.pid, { ts: Date.now(), sid });
             this.updateParticipantCount();
           }
           if (p.type === "vs_ping" && p.reply) {
-            this.sendRoom({ type: "vs_pong", pid: this.peerId });
+            const mySid = (AWE as any)?.Player?.sessionId;
+            this.sendRoom({ type: "vs_pong", pid: this.peerId, sid: mySid });
           }
           return;
         }
@@ -1191,6 +1196,11 @@ export default class MyGame extends ScriptComponent {
           (typeof player?.sessionId === "string" && player.sessionId) ||
           (typeof player?.id === "string" && player.id) ||
           undefined;
+        if (leftSid) {
+          for (const [pid, info] of Array.from(this.presencePeers.entries())) {
+            if (info.sid === leftSid) this.presencePeers.delete(pid);
+          }
+        }
         this.updateParticipantCount(leftSid);
         setTimeout(() => { if (!this.disposed) this.updateParticipantCount(); }, 150);
         const r = this.roleOf(player);
@@ -1201,19 +1211,25 @@ export default class MyGame extends ScriptComponent {
       // Chiede subito lo stato corrente ai presentatori già in stanza e annuncia presenza (anche utenti non loggati)
       this.updateParticipantCount();
       room.broadcast?.({ type: "vs_sync_req" });
-      room.broadcast?.({ type: "vs_ping", pid: this.peerId, reply: true });
+      const initSid = (AWE as any)?.Player?.sessionId;
+      room.broadcast?.({ type: "vs_ping", pid: this.peerId, sid: initSid, reply: true });
 
       if (this.presenceTimer !== null) clearInterval(this.presenceTimer);
       this.presenceTimer = window.setInterval(() => {
         if (!this.disposed) {
-          this.sendRoom({ type: "vs_ping", pid: this.peerId });
+          const curSid = (AWE as any)?.Player?.sessionId;
+          this.sendRoom({ type: "vs_ping", pid: this.peerId, sid: curSid });
           this.updateParticipantCount();
         }
-      }, 4000);
+      }, 2000);
 
       const onUnload = () => this.sendRoom({ type: "vs_bye", pid: this.peerId });
       window.addEventListener("beforeunload", onUnload);
-      this.cleanups.push(() => window.removeEventListener("beforeunload", onUnload));
+      window.addEventListener("pagehide", onUnload);
+      this.cleanups.push(() => {
+        window.removeEventListener("beforeunload", onUnload);
+        window.removeEventListener("pagehide", onUnload);
+      });
     } catch {}
   }
 
@@ -1868,8 +1884,10 @@ export default class MyGame extends ScriptComponent {
 
     // 3. Heartbeat di presenza broadcast (conta tutti i client connessi, anche non loggati)
     const now = Date.now();
-    for (const [pid, ts] of Array.from(this.presencePeers.entries())) {
-      if (now - ts > 12000) this.presencePeers.delete(pid);
+    for (const [pid, info] of Array.from(this.presencePeers.entries())) {
+      if (now - info.ts > 5000 || (excludeSessionId && info.sid === excludeSessionId)) {
+        this.presencePeers.delete(pid);
+      }
     }
     const presenceCount = 1 + this.presencePeers.size;
 
