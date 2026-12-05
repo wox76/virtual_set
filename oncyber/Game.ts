@@ -539,6 +539,7 @@ export default class MyGame extends ScriptComponent {
     lastCampoIdx: { luxen: -1, wox: -1 } as Record<CharKey, number>,
     lastShotKind: { luxen: "campomedio", wox: "campomedio" } as Record<CharKey, "zoom" | "campomedio">,
     nextAutoTs: 0,
+    speakViewUntilTs: 0,
     silentSinceTs: 0,
     lastDrawTs: 0,
   };
@@ -2150,6 +2151,8 @@ export default class MyGame extends ScriptComponent {
     this.zoom.manual = false;
     this.zoom.silentSinceTs = 0;
     this.zoom.nextAutoTs = 0;
+    // Mantieni la vista generale (speak a 2) per almeno 4.5s prima di tornare a zoom/campo medio
+    this.zoom.speakViewUntilTs = performance.now() + 4500;
 
     if (this.zoomVideo) this.zoomVideo.pause();
     this.zoomLayer?.classList.add("vs-hidden");
@@ -2169,6 +2172,7 @@ export default class MyGame extends ScriptComponent {
     if (!this.isZoomLeader() || !this.settings.autoZoom) return;
     if (this.agoraScreenVideos.size > 0) return;
     if (this.zoom.active) return;
+    if (performance.now() < this.zoom.speakViewUntilTs) return;
 
     const { lSpeaking, wSpeaking } = this.getSpeakingFlags();
     const isThisSpeaking = ch === "luxen" ? lSpeaking : wSpeaking;
