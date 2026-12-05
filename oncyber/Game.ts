@@ -531,6 +531,7 @@ export default class MyGame extends ScriptComponent {
     kind: "attendono" as FullscreenKind,
     ch: "luxen" as CharKey,
     clipIdx: 0,
+    startOffset: 0,
     seq: 0,
     token: 0,
     manual: false,
@@ -1068,7 +1069,7 @@ export default class MyGame extends ScriptComponent {
             p.kind === "attendono" || p.kind === "campomedio" || p.kind === "zoom" ? p.kind : "zoom";
           if (p.active && (kind === "attendono" || p.ch === "luxen" || p.ch === "wox")) {
             const ch: CharKey = p.ch === "wox" ? "wox" : "luxen";
-            this.startZoom(ch, Number(p.clipIdx) || 0, Number(p.seq) || 0, false, Boolean(p.manual), kind);
+            this.startZoom(ch, Number(p.clipIdx) || 0, Number(p.seq) || 0, false, Boolean(p.manual), kind, Number(p.startOffset) || 0);
           } else {
             this.stopZoom(false);
           }
@@ -1105,7 +1106,7 @@ export default class MyGame extends ScriptComponent {
             if (kind === "attendono" || p.zoom.ch === "luxen" || p.zoom.ch === "wox") {
               const ch: CharKey = p.zoom.ch === "wox" ? "wox" : "luxen";
               if (!this.zoom.active || this.zoom.seq !== Number(p.zoom.seq)) {
-                this.startZoom(ch, Number(p.zoom.clipIdx) || 0, Number(p.zoom.seq) || 0, false, Boolean(p.zoom.manual), kind);
+                this.startZoom(ch, Number(p.zoom.clipIdx) || 0, Number(p.zoom.seq) || 0, false, Boolean(p.zoom.manual), kind, Number(p.zoom.startOffset) || 0);
               }
             }
           } else if (p.zoom && !p.zoom.active && this.zoom.active) {
@@ -1172,6 +1173,7 @@ export default class MyGame extends ScriptComponent {
         kind: this.zoom.kind,
         ch: this.zoom.ch,
         clipIdx: this.zoom.clipIdx,
+        startOffset: this.zoom.startOffset,
         seq: this.zoom.seq,
         manual: this.zoom.manual,
       },
@@ -2038,8 +2040,10 @@ export default class MyGame extends ScriptComponent {
   private startPresenterShot(ch: CharKey, send: boolean, manual = false) {
     const kind = this.pickPresenterShotKind(ch);
     const clipIdx = this.pickZoomClipIdx(ch, kind);
+    // Offset casuale da 0 a 4 secondi per variare il punto di ingresso dell'animazione
+    const startOffset = Number((Math.random() * 4).toFixed(2));
     this.zoom.seq++;
-    this.startZoom(ch, clipIdx, this.zoom.seq, send, manual, kind);
+    this.startZoom(ch, clipIdx, this.zoom.seq, send, manual, kind, startOffset);
   }
 
   private startAttendonoShot(send: boolean) {
@@ -2069,13 +2073,15 @@ export default class MyGame extends ScriptComponent {
     seq: number,
     send: boolean,
     manual = false,
-    kind: FullscreenKind = "zoom"
+    kind: FullscreenKind = "zoom",
+    startOffset = 0
   ) {
     if (this.disposed || !this.zoomVideo || !this.zoomLayer || !this.zoomCanvas) return;
     const list = kind === "attendono" ? ASSETS.attendono : ASSETS[ch]?.[kind];
     if (!list || !list.length) return;
     const safeIdx = ((clipIdx % list.length) + list.length) % list.length;
     const clipUrl = list[safeIdx];
+    const safeOffset = kind === "attendono" ? 0 : Math.max(0, Math.min(4, Number(startOffset) || 0));
 
     const tk = ++this.zoom.token;
     this.zoom.active = true;
@@ -2083,6 +2089,7 @@ export default class MyGame extends ScriptComponent {
     this.zoom.kind = kind;
     this.zoom.ch = ch;
     this.zoom.clipIdx = safeIdx;
+    this.zoom.startOffset = safeOffset;
     this.zoom.seq = Math.max(this.zoom.seq, seq);
     this.zoom.manual = manual;
     this.zoom.silentSinceTs = 0;
@@ -2093,7 +2100,16 @@ export default class MyGame extends ScriptComponent {
     }
 
     if (send) {
-      this.sendRoom({ type: "vs_zoom", active: true, kind, ch, clipIdx: safeIdx, seq: this.zoom.seq, manual });
+      this.sendRoom({
+        type: "vs_zoom",
+        active: true,
+        kind,
+        ch,
+        clipIdx: safeIdx,
+        startOffset: safeOffset,
+        seq: this.zoom.seq,
+        manual,
+      });
     }
 
     const v = this.zoomVideo;
@@ -2126,9 +2142,13 @@ export default class MyGame extends ScriptComponent {
 
     const seekAndPlay = () => {
       if (this.disposed || tk !== this.zoom.token) return;
-      // Per attendono (15s tutto schermo) riproduci dall'inizio completo
-      const targetStart = kind === "attendono" ? 0 : this.trim.start;
-      const s = Math.min(targetStart, Math.max(0, (v.duration || 1) - 0.1));
+      // Per attendono (15s tutto schermo) riproduci dall'inizio completo;
+      // per zoom/campomedio parti da un offset casuale 0..4s lasciando almeno ~2s di clip
+      const dur = isFinite(v.duration) && v.duration > 0 ? v.duration : 1;
+      const s =
+        kind === "attendono"
+          ? 0
+          : Math.min(this.trim.start + safeOffset, Math.max(this.trim.start, dur - Math.max(2.0, this.trim.end + 0.5)));
       if (v.seeking || Math.abs(v.currentTime - s) > 0.02) {
         v.addEventListener("seeked", startPlay, { once: true });
         if (!v.seeking) try { v.currentTime = s; } catch { startPlay(); }
