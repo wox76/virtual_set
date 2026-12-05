@@ -511,7 +511,7 @@ export default class MyGame extends ScriptComponent {
     active: false, starting: false, needsGesture: false,
     stream: null as MediaStream | null, ctx: null as AudioContext | null,
     analyser: null as AnalyserNode | null, data: null as any,
-    threshold: 12, holdMs: 260, lastTs: 0, speaking: false,
+    threshold: 12, holdMs: 650, lastTs: 0, speaking: false,
   };
 
   // Screen share nativo di Oncyber (Agora)
