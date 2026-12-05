@@ -3,6 +3,7 @@ import { ScriptComponent, World, Components } from "@awe/scripting";
 
 type CharKey = "luxen" | "wox";
 type AnimState = "speak" | "stand" | "wait";
+type FullscreenKind = "attendono" | "zoom" | "campomedio";
 type Role = "luxen" | "wox" | "spectator";
 type Mode = "auto" | "manual_speak" | "manual_stand";
 
@@ -17,7 +18,10 @@ interface SceneSettings {
   trimStart: number;
   trimEnd: number;
   showBadges: boolean;
+  showParticipants: boolean;
   autoZoom: boolean;
+  fpsReduceEnabled: boolean;
+  fpsReduceTarget: number;
 }
 
 const BASE_URL = "https://raw.githubusercontent.com/wox76/virtual_set/main/";
@@ -26,6 +30,12 @@ const LUXEN_USERS = ["@LuxenLab", "Luxen_presentatore"];
 
 const ASSETS = {
   background: `${BASE_URL}background.jpg`,
+  attendono: [
+    `${BASE_URL}asset/luxen_wox_attendono01.mp4`,
+    `${BASE_URL}asset/luxen_wox_attendono02.mp4`,
+    `${BASE_URL}asset/luxen_wox_attendono03.mp4`,
+    `${BASE_URL}asset/luxen_wox_attendono04.mp4`,
+  ],
   luxen: {
     speak: [
       `${BASE_URL}asset/luxen_speak01.mp4`,
@@ -45,6 +55,11 @@ const ASSETS = {
       `${BASE_URL}asset/luxen_zoom01.mp4`,
       `${BASE_URL}asset/luxen_zoom02.mp4`,
       `${BASE_URL}asset/luxen_zoom03.mp4`,
+    ],
+    campomedio: [
+      `${BASE_URL}asset/luxen_campomedio01.mp4`,
+      `${BASE_URL}asset/luxen_campomedio02.mp4`,
+      `${BASE_URL}asset/luxen_campomedio03.mp4`,
     ],
   },
   wox: {
@@ -67,6 +82,11 @@ const ASSETS = {
       `${BASE_URL}asset/wox_zoom02.mp4`,
       `${BASE_URL}asset/wox_zoom03.mp4`,
     ],
+    campomedio: [
+      `${BASE_URL}asset/wox_campomedio01.mp4`,
+      `${BASE_URL}asset/wox_campomedio02.mp4`,
+      `${BASE_URL}asset/wox_campomedio03.mp4`,
+    ],
   },
 };
 
@@ -77,6 +97,8 @@ const SPLASH_STYLE_ID = "vs-splash-style";
 const REGIA_ID = "vs-regia-root";
 const SETTINGS_ID = "vs-settings-panel";
 const FLOAT_ID = "vs-floating-show-btn";
+const STAGE_PART_ID = "vs-stage-part";
+const CLOSED_GATE_ID = "vs-closed-gate";
 const VOICE_ATTR = "data-vs-voice-keep";
 const HIDE_ATTR = "data-vs-hud-hidden";
 const LIFT_ATTR = "data-vs-hud-lift";
@@ -114,6 +136,7 @@ class CharacterPlayer {
   private lastRevTime = 0;
   private revFrames: Array<{ canvas: HTMLCanvasElement; time: number }> = [];
   private lastCapTs = 0;
+  private lastDrawTs = 0;
   private hasFirst = false;
   private cfCanvas = document.createElement("canvas");
   private cfCtx = this.cfCanvas.getContext("2d")!;
@@ -129,7 +152,9 @@ class CharacterPlayer {
     public readonly badgeEl: HTMLElement,
     private readonly clips: { speak: string[]; stand: string[]; wait: string[] },
     private readonly chroma: { enabled: boolean; r: number; g: number; b: number; tolerance: number; smoothness: number },
-    private readonly trim: { start: number; end: number }
+    private readonly trim: { start: number; end: number },
+    private readonly fpsReduce: { enabled: boolean; fps: number },
+    private readonly onClipEnded?: (st: AnimState) => void
   ) {
     this.videos.forEach((v, idx) => {
       v.crossOrigin = "anonymous";
@@ -138,6 +163,7 @@ class CharacterPlayer {
       v.preload = "auto";
       v.addEventListener("ended", () => {
         if (!this.disposed && idx === this.activeIdx && !this.isSwitching && !this.reversing && this.state) {
+          this.onClipEnded?.(this.state);
           this.switchToNextClip(this.state);
         }
       });
@@ -327,7 +353,8 @@ class CharacterPlayer {
         waitFrame(nv, () => {
           if (this.disposed || tk !== this.token) return;
           this.snapCF();
-          this.draw(nv, nv.videoWidth, nv.videoHeight);
+          this.lastDrawTs = performance.now();
+          this.draw(nv, nv.videoWidth, nv.videoHeight, this.lastDrawTs);
           pv.pause();
           this.activeIdx = 1 - this.activeIdx;
           this.currentClip = clip;
@@ -378,11 +405,23 @@ class CharacterPlayer {
   tick(now: number) {
     if (this.disposed) return;
     if (this.reversing) {
-      if (now - this.lastRevTs < 33) return;
+      const stepInterval = this.fpsReduce.enabled
+        ? Math.max(33, 1000 / Math.max(1, this.fpsReduce.fps))
+        : 33;
+      const elapsed = now - this.lastRevTs;
+      if (elapsed < stepInterval) return;
       this.lastRevTs = now;
       // Reverse a velocità 2x per rientrare rapidamente in stand/wait appena finisce l'audio
-      if (this.revFrames.length > 1) this.revFrames.pop();
-      const f = this.revFrames.pop();
+      const popCount = Math.max(1, Math.round((elapsed / 33) * 2));
+      let f: { canvas: HTMLCanvasElement; time: number } | undefined;
+      for (let i = 0; i < popCount; i++) {
+        const nextF = this.revFrames.pop();
+        if (!nextF) {
+          if (i === 0) f = undefined;
+          break;
+        }
+        f = nextF;
+      }
       if (!f) {
         this.reversing = false;
         this.holdFrame = true;
@@ -391,20 +430,27 @@ class CharacterPlayer {
         this.switchToNextClip(target);
         return;
       }
-      this.draw(f.canvas, f.canvas.width, f.canvas.height);
+      this.lastDrawTs = now;
+      this.draw(f.canvas, f.canvas.width, f.canvas.height, now);
       this.lastRevTime = f.time;
       return;
     }
     if (this.holdFrame) return;
     const v = this.activeVideo;
     if (v && v.readyState >= 2 && v.videoWidth > 0 && this.hasFirst) {
-      this.draw(v, v.videoWidth, v.videoHeight, now);
+      const interval = this.fpsReduce.enabled ? 1000 / Math.max(1, this.fpsReduce.fps) : 0;
+      const elapsed = now - this.lastDrawTs;
+      if (!interval || elapsed >= interval) {
+        this.lastDrawTs = interval && elapsed < interval * 2 ? now - (elapsed % interval) : now;
+        this.draw(v, v.videoWidth, v.videoHeight, now);
+      }
       if (this.state === "speak" && !this.isSwitching && !v.paused && v.currentTime <= 1.35 && now - this.lastCapTs >= 33) {
         this.lastCapTs = now;
         this.pushRev(v, v.videoWidth, v.videoHeight, v.currentTime);
       }
     }
     if (!this.isSwitching && this.state && v && !v.paused && isFinite(v.duration) && v.duration - v.currentTime <= this.trim.end) {
+      this.onClipEnded?.(this.state);
       this.switchToNextClip(this.state);
     }
   }
@@ -426,15 +472,21 @@ export default class MyGame extends ScriptComponent {
   private regiaEl: HTMLElement | null = null;
   private settingsEl: HTMLElement | null = null;
   private floatBtn: HTMLButtonElement | null = null;
+  private stagePartEl: HTMLElement | null = null;
+  private closedGateEl: HTMLElement | null = null;
+  private roomOpen = false;
+  private lastParticipantCount = -1;
   private luxen: CharacterPlayer | null = null;
   private wox: CharacterPlayer | null = null;
 
   private chroma = { enabled: false, r: 0, g: 255, b: 0, tolerance: 75, smoothness: 25 };
   private trim = { start: 0.08, end: 0.12 };
+  private fpsReduce = { enabled: false, fps: 10 };
   private settings: SceneSettings = {
     charHeight: 100, luxenX: 0, woxX: 0,
     chromaEnabled: false, chromaColor: "#00ff00", chromaTolerance: 75, chromaSmoothness: 25,
-    trimStart: 0.08, trimEnd: 0.12, showBadges: false, autoZoom: true,
+    trimStart: 0.08, trimEnd: 0.12, showBadges: false, showParticipants: true, autoZoom: true,
+    fpsReduceEnabled: false, fpsReduceTarget: 10,
   };
 
   private luxenMode: Mode = "auto";
@@ -447,6 +499,9 @@ export default class MyGame extends ScriptComponent {
   private started = false;
   private regiaMounted = false;
   private hudHidden = false;
+  private popoutWin: Window | null = null;
+  private popoutClosing = false;
+  private popoutKeyHandler: ((e: KeyboardEvent) => void) | null = null;
   private lastAppliedUiKey = "";
   private loggedOouiDiag = false;
   private loggedAgoraDiag = false;
@@ -473,18 +528,29 @@ export default class MyGame extends ScriptComponent {
   private zoom = {
     active: false,
     visible: false,
+    kind: "attendono" as FullscreenKind,
     ch: "luxen" as CharKey,
     clipIdx: 0,
     seq: 0,
     token: 0,
     manual: false,
+    lastAttendonoIdx: -1,
     lastIdx: { luxen: -1, wox: -1 } as Record<CharKey, number>,
+    lastCampoIdx: { luxen: -1, wox: -1 } as Record<CharKey, number>,
+    lastShotKind: { luxen: "campomedio", wox: "campomedio" } as Record<CharKey, "zoom" | "campomedio">,
     nextAutoTs: 0,
     silentSinceTs: 0,
+    lastDrawTs: 0,
   };
 
   // Room Colyseus nativa di Oncyber (GameClient.room)
   private boundRoom: any = null;
+  private readonly peerId =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `vs_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
+  private presencePeers = new Map<string, number>();
+  private presenceTimer: number | null = null;
   private lockedPos: { x: number; y: number; z: number } | null = null;
   private cleanups: Array<() => void> = [];
   private rafId: number | null = null;
@@ -537,12 +603,17 @@ export default class MyGame extends ScriptComponent {
     const now = performance.now();
     if (now - this.lastCheckTs >= 1000) {
       this.lastCheckTs = now;
+      if (this.stagePartEl && !document.body.contains(this.stagePartEl)) {
+        document.body.appendChild(this.stagePartEl);
+      }
       this.hideAvatars();
       this.disableControls();
       if (!this.boundRoom) this.bindRoom();
       if (!this.boundAgora) this.bindAgora();
       this.syncAgoraStreamsFromScene();
       this.refreshRole();
+      this.updateParticipantCount();
+      this.positionStagePart();
       this.applyOncyberUI();
     }
   };
@@ -550,13 +621,22 @@ export default class MyGame extends ScriptComponent {
   onDispose = () => {
     this.disposed = true;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.presenceTimer !== null) {
+      clearInterval(this.presenceTimer);
+      this.presenceTimer = null;
+    }
+    this.sendRoom({ type: "vs_bye", pid: this.peerId });
+    this.presencePeers.clear();
     this.stopMic();
+    this.closePopout(false);
     this.cleanups.forEach((f) => { try { f(); } catch {} });
     this.luxen?.dispose();
     this.wox?.dispose();
     if (this.zoomVideo) { this.zoomVideo.pause(); this.zoomVideo.removeAttribute("src"); this.zoomVideo.load(); }
     this.removeSplash();
     this.rootEl?.remove();
+    this.stagePartEl?.remove();
+    this.closedGateEl?.remove();
     this.regiaEl?.remove();
     this.settingsEl?.remove();
     this.floatBtn?.remove();
@@ -942,6 +1022,26 @@ export default class MyGame extends ScriptComponent {
       room.onMessage?.((msg: any) => {
         const p = msg?.payload;
         if (!p || typeof p.type !== "string" || !p.type.startsWith("vs_")) return;
+        if (p.pid && p.pid === this.peerId) return;
+
+        if (p.type === "vs_ping" || p.type === "vs_pong") {
+          if (typeof p.pid === "string" && p.pid) {
+            this.presencePeers.set(p.pid, Date.now());
+            this.updateParticipantCount();
+          }
+          if (p.type === "vs_ping" && p.reply) {
+            this.sendRoom({ type: "vs_pong", pid: this.peerId });
+          }
+          return;
+        }
+        if (p.type === "vs_bye") {
+          if (typeof p.pid === "string" && p.pid) {
+            this.presencePeers.delete(p.pid);
+            this.updateParticipantCount();
+          }
+          return;
+        }
+
         const mySid = (AWE as any)?.Player?.sessionId;
         if (mySid && p.from?.sessionId === mySid) return;
 
@@ -954,32 +1054,58 @@ export default class MyGame extends ScriptComponent {
           this.applyAnims();
           this.updateRegiaBtns();
         } else if (p.type === "vs_settings" && p.settings) {
+          const prevShowPart = this.settings.showParticipants;
           Object.assign(this.settings, p.settings);
+          if (typeof p.settings.showParticipants !== "boolean") {
+            this.settings.showParticipants = prevShowPart;
+          }
           this.applySettings();
         } else if (p.type === "vs_shuffle") {
           this.shuffle(false);
         } else if (p.type === "vs_zoom") {
-          if (p.active && (p.ch === "luxen" || p.ch === "wox")) {
-            this.startZoom(p.ch, Number(p.clipIdx) || 0, Number(p.seq) || 0, false, Boolean(p.manual));
+          const kind: FullscreenKind =
+            p.kind === "attendono" || p.kind === "campomedio" || p.kind === "zoom" ? p.kind : "zoom";
+          if (p.active && (kind === "attendono" || p.ch === "luxen" || p.ch === "wox")) {
+            const ch: CharKey = p.ch === "wox" ? "wox" : "luxen";
+            this.startZoom(ch, Number(p.clipIdx) || 0, Number(p.seq) || 0, false, Boolean(p.manual), kind);
           } else {
             this.stopZoom(false);
           }
+        } else if (p.type === "vs_room_open") {
+          this.roomOpen = Boolean(p.open);
+          this.updateRoomGate();
+          this.updateRegiaBtns();
         } else if (p.type === "vs_sync_req" && this.isPresenter) {
           this.broadcastSnapshot();
         } else if (p.type === "vs_state") {
+          if (typeof p.roomOpen === "boolean") {
+            this.roomOpen = p.roomOpen;
+            this.updateRoomGate();
+          }
           this.luxenMode = p.lm || "auto";
           this.woxMode = p.wm || "auto";
           if (this.localRole !== "luxen") this.luxenVoice = Boolean(p.lv);
           if (this.localRole !== "wox") this.woxVoice = Boolean(p.wv);
           if (p.settings) {
+            const prevShowPart = this.settings.showParticipants;
             Object.assign(this.settings, p.settings);
+            if (typeof p.settings.showParticipants !== "boolean") {
+              this.settings.showParticipants = prevShowPart;
+            }
             this.applySettings();
           }
           this.applyAnims();
           this.updateRegiaBtns();
-          if (p.zoom?.active && (p.zoom.ch === "luxen" || p.zoom.ch === "wox")) {
-            if (!this.zoom.active || this.zoom.seq !== Number(p.zoom.seq)) {
-              this.startZoom(p.zoom.ch, Number(p.zoom.clipIdx) || 0, Number(p.zoom.seq) || 0, false, Boolean(p.zoom.manual));
+          if (p.zoom?.active) {
+            const kind: FullscreenKind =
+              p.zoom.kind === "attendono" || p.zoom.kind === "campomedio" || p.zoom.kind === "zoom"
+                ? p.zoom.kind
+                : "zoom";
+            if (kind === "attendono" || p.zoom.ch === "luxen" || p.zoom.ch === "wox") {
+              const ch: CharKey = p.zoom.ch === "wox" ? "wox" : "luxen";
+              if (!this.zoom.active || this.zoom.seq !== Number(p.zoom.seq)) {
+                this.startZoom(ch, Number(p.zoom.clipIdx) || 0, Number(p.zoom.seq) || 0, false, Boolean(p.zoom.manual), kind);
+              }
             }
           } else if (p.zoom && !p.zoom.active && this.zoom.active) {
             this.stopZoom(false);
@@ -989,17 +1115,39 @@ export default class MyGame extends ScriptComponent {
 
       room.onPlayerJoined?.(() => {
         this.hideAvatars();
+        this.updateParticipantCount();
+        setTimeout(() => { if (!this.disposed) this.updateParticipantCount(); }, 150);
         if (this.isPresenter) this.broadcastSnapshot();
       });
 
       room.onPlayerLeft?.((player: any) => {
+        const leftSid =
+          (typeof player?.sessionId === "string" && player.sessionId) ||
+          (typeof player?.id === "string" && player.id) ||
+          undefined;
+        this.updateParticipantCount(leftSid);
+        setTimeout(() => { if (!this.disposed) this.updateParticipantCount(); }, 150);
         const r = this.roleOf(player);
         if (r === "luxen") this.setVoice("luxen", false, false);
         if (r === "wox") this.setVoice("wox", false, false);
       });
 
-      // Chiede subito lo stato corrente ai presentatori già in stanza
+      // Chiede subito lo stato corrente ai presentatori già in stanza e annuncia presenza (anche utenti non loggati)
+      this.updateParticipantCount();
       room.broadcast?.({ type: "vs_sync_req" });
+      room.broadcast?.({ type: "vs_ping", pid: this.peerId, reply: true });
+
+      if (this.presenceTimer !== null) clearInterval(this.presenceTimer);
+      this.presenceTimer = window.setInterval(() => {
+        if (!this.disposed) {
+          this.sendRoom({ type: "vs_ping", pid: this.peerId });
+          this.updateParticipantCount();
+        }
+      }, 4000);
+
+      const onUnload = () => this.sendRoom({ type: "vs_bye", pid: this.peerId });
+      window.addEventListener("beforeunload", onUnload);
+      this.cleanups.push(() => window.removeEventListener("beforeunload", onUnload));
     } catch {}
   }
 
@@ -1012,6 +1160,7 @@ export default class MyGame extends ScriptComponent {
   private broadcastSnapshot() {
     this.sendRoom({
       type: "vs_state",
+      roomOpen: this.roomOpen,
       lm: this.luxenMode,
       wm: this.woxMode,
       lv: this.luxenVoice,
@@ -1019,6 +1168,7 @@ export default class MyGame extends ScriptComponent {
       settings: this.settings,
       zoom: {
         active: this.zoom.active,
+        kind: this.zoom.kind,
         ch: this.zoom.ch,
         clipIdx: this.zoom.clipIdx,
         seq: this.zoom.seq,
@@ -1056,6 +1206,9 @@ export default class MyGame extends ScriptComponent {
       #${ROOT_ID}.vs-zoom-active .vs-slot{visibility:hidden!important}
       #${ROOT_ID} .vs-screen{position:absolute;inset:0;z-index:15;background:#000;display:flex;align-items:center;justify-content:center;pointer-events:none}
       #${ROOT_ID} .vs-screen canvas{width:100%;height:100%;object-fit:contain;display:block}
+      #${STAGE_PART_ID}{position:fixed;top:14px;right:170px;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:999px;background:rgba(15,20,30,.92);border:1px solid rgba(74,222,128,.55);backdrop-filter:blur(8px);box-shadow:0 4px 16px rgba(0,0,0,.5);font-size:12px;font-weight:700;font-family:system-ui,sans-serif;color:#ffffff;z-index:2147483647;pointer-events:none;user-select:none;white-space:nowrap}
+      #${STAGE_PART_ID} .vs-part-dot,#${REGIA_ID} .vs-part-dot{width:8px;height:8px;border-radius:50%;background:#22c55e;box-shadow:0 0 8px rgba(34,197,94,.85);flex-shrink:0}
+      #${REGIA_ID} .vs-part-pill{display:flex;align-items:center;justify-content:center;gap:7px;padding:6px 10px;border-radius:8px;background:rgba(34,197,94,.12);border:1px solid rgba(74,222,128,.35);font-size:12px;font-weight:700;color:#dcfce7;text-align:center}
       #${REGIA_ID}{position:fixed;left:12px;top:50%;transform:translateY(-50%);width:168px;max-height:80vh;overflow-y:auto;display:flex;flex-direction:column;align-items:stretch;gap:6px;padding:10px;border-radius:12px;background:rgba(15,20,30,.92);border:1px solid rgba(255,255,255,.18);backdrop-filter:blur(10px);box-shadow:0 8px 28px rgba(0,0,0,.55);z-index:2147483647;pointer-events:auto;color:#eef2f7;font-family:system-ui,sans-serif;user-select:none}
       #${REGIA_ID} .vs-grp{display:flex;flex-direction:column;align-items:stretch;gap:6px}
       #${REGIA_ID} .vs-btn{display:inline-flex;align-items:center;gap:6px;padding:7px 11px;border-radius:8px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.07);color:#eef2f7;font-size:12px;font-weight:600;cursor:pointer}
@@ -1067,13 +1220,25 @@ export default class MyGame extends ScriptComponent {
       #${REGIA_ID} .vs-btn.vs-mic.active{background:#16a34a}
       #${REGIA_ID} .vs-btn.vs-share{background:rgba(14,165,233,.22);border-color:rgba(56,189,248,.55)}
       #${REGIA_ID} .vs-btn.vs-share:hover{background:rgba(14,165,233,.38)}
+      #${REGIA_ID} .vs-btn.vs-pop{background:rgba(14,165,233,.2);border-color:rgba(56,189,248,.5)}
+      #${REGIA_ID} .vs-btn.vs-pop:hover{background:rgba(14,165,233,.35)}
+      #${REGIA_ID} .vs-btn.vs-pop.active{background:#0284c7;border-color:#7dd3fc}
+      #${REGIA_ID} .vs-btn.vs-room{justify-content:center;background:rgba(220,38,38,.28);border-color:rgba(248,113,113,.65);color:#fecaca;font-weight:700}
+      #${REGIA_ID} .vs-btn.vs-room:hover{background:rgba(220,38,38,.45)}
+      #${REGIA_ID} .vs-btn.vs-room.open{background:#16a34a;border-color:#86efac;color:#ffffff}
+      #${REGIA_ID} .vs-btn.vs-room.open:hover{background:#15803d}
+      #${CLOSED_GATE_ID}{position:fixed;inset:0;width:100vw;height:100vh;z-index:2147483646;display:flex;align-items:center;justify-content:center;padding:24px;background:#0b0e14 url("${ASSETS.background}") center/cover no-repeat;font-family:system-ui,-apple-system,sans-serif;user-select:none;pointer-events:auto}
+      #${CLOSED_GATE_ID}::before{content:"";position:absolute;inset:0;background:rgba(6,10,18,.78);backdrop-filter:blur(12px)}
+      #${CLOSED_GATE_ID} .vs-gate-card{position:relative;z-index:1;max-width:640px;width:100%;padding:36px 40px;border-radius:24px;background:rgba(15,20,30,.88);border:1px solid rgba(255,255,255,.2);box-shadow:0 24px 64px rgba(0,0,0,.7);text-align:center;color:#f8fafc}
+      #${CLOSED_GATE_ID} .vs-gate-icon{font-size:44px;margin-bottom:14px;line-height:1}
+      #${CLOSED_GATE_ID} .vs-gate-msg{font-size:clamp(20px,2.6vw,28px);font-weight:700;line-height:1.4;letter-spacing:.01em;color:#ffffff;margin:0}
       #${REGIA_ID} .vs-meter{display:inline-block;width:30px;height:7px;border-radius:99px;background:rgba(0,0,0,.5);overflow:hidden}
       #${REGIA_ID} .vs-meter>span{display:block;height:100%;width:0%;background:#4ade80}
       #${FLOAT_ID}{position:fixed;left:12px;top:50%;transform:translateY(-50%);z-index:2147483647;padding:7px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.2);background:rgba(15,20,30,.85);color:#fff;font-size:12px;font-family:system-ui,sans-serif;cursor:pointer;user-select:none}
       #${SETTINGS_ID}{position:fixed;top:60px;right:16px;width:290px;max-height:calc(100vh - 100px);overflow:auto;padding:14px;border-radius:12px;background:rgba(15,20,30,.95);border:1px solid rgba(255,255,255,.15);z-index:2147483647;font-size:12px;color:#eef2f7;font-family:system-ui,sans-serif;user-select:none}
       #${SETTINGS_ID} label{display:flex;flex-direction:column;gap:4px;margin-bottom:8px}
       #${SETTINGS_ID} label.chk{flex-direction:row;align-items:center}
-      #${ROOT_ID} .vs-hidden,#${REGIA_ID}.vs-hidden,#${SETTINGS_ID}.vs-hidden,#${FLOAT_ID}.vs-hidden{display:none!important}
+      #${ROOT_ID} .vs-hidden,#${REGIA_ID}.vs-hidden,#${SETTINGS_ID}.vs-hidden,#${FLOAT_ID}.vs-hidden,#${STAGE_PART_ID}.vs-hidden,#${CLOSED_GATE_ID}.vs-hidden{display:none!important}
       body.vs-active canvas:not(#vs-luxen-canvas):not(#vs-wox-canvas):not(#vs-screen-canvas):not(#vs-zoom-canvas){visibility:hidden!important;pointer-events:none!important}
       [${HIDE_ATTR}="1"]{visibility:hidden!important;pointer-events:none!important}
       [${LIFT_ATTR}="1"]{z-index:500!important}
@@ -1086,6 +1251,7 @@ export default class MyGame extends ScriptComponent {
 
   private mountStage() {
     document.getElementById(ROOT_ID)?.remove();
+    document.getElementById(STAGE_PART_ID)?.remove();
     const r = document.createElement("div");
     r.id = ROOT_ID;
     r.innerHTML = `
@@ -1115,6 +1281,30 @@ export default class MyGame extends ScriptComponent {
     `;
     document.body.appendChild(r);
     this.rootEl = r;
+
+    const partEl = document.createElement("div");
+    partEl.id = STAGE_PART_ID;
+    partEl.style.cssText = "position:fixed;top:14px;right:170px;display:inline-flex;align-items:center;gap:7px;height:32px;padding:0 12px;border-radius:999px;background:rgba(15,20,30,.92);border:1px solid rgba(74,222,128,.55);box-shadow:0 4px 16px rgba(0,0,0,.5);font-size:12px;font-weight:700;font-family:system-ui,sans-serif;color:#ffffff;z-index:2147483647;pointer-events:none;user-select:none;white-space:nowrap";
+    if (!this.settings.showParticipants) partEl.classList.add("vs-hidden");
+    partEl.innerHTML = `<span class="vs-part-dot"></span><span id="vs-stage-part-txt">1 partecipante</span>`;
+    document.body.appendChild(partEl);
+    this.stagePartEl = partEl;
+
+    document.getElementById(CLOSED_GATE_ID)?.remove();
+    const gateEl = document.createElement("div");
+    gateEl.id = CLOSED_GATE_ID;
+    gateEl.innerHTML = `
+      <div class="vs-gate-card">
+        <div class="vs-gate-icon">🔒</div>
+        <p class="vs-gate-msg">La stanza non è ancora aperta, un operatore la aprirà il prima possibile</p>
+      </div>
+    `;
+    document.body.appendChild(gateEl);
+    this.closedGateEl = gateEl;
+    this.updateRoomGate();
+    const onResizePart = () => this.positionStagePart();
+    window.addEventListener("resize", onResizePart);
+    this.cleanups.push(() => window.removeEventListener("resize", onResizePart));
     this.screenLayer = r.querySelector("#vs-screen-layer");
     this.screenCanvas = r.querySelector("#vs-screen-canvas");
     this.zoomLayer = r.querySelector("#vs-zoom-layer");
@@ -1127,13 +1317,87 @@ export default class MyGame extends ScriptComponent {
       this.zoomVideo.playsInline = true;
       this.zoomVideo.addEventListener("ended", () => {
         if (!this.disposed && this.zoom.active) {
-          this.stopZoom(this.isZoomLeader());
+          this.onFullscreenClipEnded();
         }
       });
     }
 
-    this.luxen = new CharacterPlayer("Luxen", r.querySelector("#vs-slot-l")!, [r.querySelector("#vs-la")!, r.querySelector("#vs-lb")!], r.querySelector("#vs-luxen-canvas")!, r.querySelector("#vs-bl")!, ASSETS.luxen, this.chroma, this.trim);
-    this.wox = new CharacterPlayer("Wox", r.querySelector("#vs-slot-w")!, [r.querySelector("#vs-wa")!, r.querySelector("#vs-wb")!], r.querySelector("#vs-wox-canvas")!, r.querySelector("#vs-bw")!, ASSETS.wox, this.chroma, this.trim);
+    this.luxen = new CharacterPlayer(
+      "Luxen",
+      r.querySelector("#vs-slot-l")!,
+      [r.querySelector("#vs-la")!, r.querySelector("#vs-lb")!],
+      r.querySelector("#vs-luxen-canvas")!,
+      r.querySelector("#vs-bl")!,
+      ASSETS.luxen,
+      this.chroma,
+      this.trim,
+      this.fpsReduce,
+      (st) => this.onCharacterClipEnded("luxen", st)
+    );
+    this.wox = new CharacterPlayer(
+      "Wox",
+      r.querySelector("#vs-slot-w")!,
+      [r.querySelector("#vs-wa")!, r.querySelector("#vs-wb")!],
+      r.querySelector("#vs-wox-canvas")!,
+      r.querySelector("#vs-bw")!,
+      ASSETS.wox,
+      this.chroma,
+      this.trim,
+      this.fpsReduce,
+      (st) => this.onCharacterClipEnded("wox", st)
+    );
+    this.updateParticipantCount();
+    this.positionStagePart();
+    setTimeout(() => { if (!this.disposed) this.positionStagePart(); }, 300);
+  }
+
+  private positionStagePart() {
+    const el = this.stagePartEl;
+    if (!el) return;
+    let anchorRect: DOMRect | null = null;
+    try {
+      const vw = window.innerWidth || 1280;
+      const candidates = Array.from(document.querySelectorAll('button, a, [role="button"], div, span')) as HTMLElement[];
+      let bestPriority = 99;
+      let bestLeft = Infinity;
+
+      for (const node of candidates) {
+        if (node.closest(`#${ROOT_ID},#${REGIA_ID},#${SETTINGS_ID},#${FLOAT_ID},#${STAGE_PART_ID}`)) continue;
+        const tag = node.tagName;
+        const isAction = tag === "BUTTON" || tag === "A" || node.getAttribute("role") === "button";
+        const txt = (node.textContent || "").trim();
+        const aria = `${node.getAttribute("aria-label") || ""} ${node.getAttribute("title") || ""}`.trim();
+        const isLoginOrUser = /\b(log\s*in|sign\s*in|accedi)\b/i.test(`${txt} ${aria}`) || /^@[a-z0-9_.-]{2,}$/i.test(txt);
+
+        if (!isAction && !isLoginOrUser) continue;
+        const cs = window.getComputedStyle(node);
+        if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) === 0) continue;
+        const rect = node.getBoundingClientRect();
+        if (rect.width < 18 || rect.width > 320 || rect.height < 16 || rect.height > 70 || rect.top < 0 || rect.top > 80 || rect.right < vw * 0.55) continue;
+
+        const priority = isLoginOrUser ? 1 : 2;
+        if (priority < bestPriority || (priority === bestPriority && rect.left < bestLeft)) {
+          bestPriority = priority;
+          bestLeft = rect.left;
+          anchorRect = rect;
+        }
+      }
+    } catch {}
+
+    if (anchorRect && anchorRect.left > 140) {
+      const elHeight = el.offsetHeight || 32;
+      const topPx = Math.max(8, Math.round(anchorRect.top + (anchorRect.height - elHeight) / 2));
+      const rightPx = Math.max(12, Math.round((window.innerWidth || 1280) - anchorRect.left + 10));
+      el.style.top = `${topPx}px`;
+      el.style.right = `${rightPx}px`;
+      el.style.left = "auto";
+      el.style.transform = "none";
+    } else {
+      el.style.top = "14px";
+      el.style.right = "170px";
+      el.style.left = "auto";
+      el.style.transform = "none";
+    }
   }
 
   private mountRegia() {
@@ -1156,6 +1420,11 @@ export default class MyGame extends ScriptComponent {
     bar.id = REGIA_ID;
     bar.className = "vs-bar";
     bar.innerHTML = `
+      <div class="vs-part-pill" title="Partecipanti connessi in tempo reale">
+        <span class="vs-part-dot"></span>
+        <span id="vs-regia-part-txt">1 partecipante</span>
+      </div>
+      <button id="b-room" class="vs-btn vs-room" title="Apri o chiudi l'accesso alla stanza per gli spettatori">🔒 Stanza: CHIUSA</button>
       <div class="vs-grp">
         <button id="b-auto" class="vs-btn vs-auto active">A Auto-Voice</button>
         <button id="b-lux" class="vs-btn">1 Luxen</button>
@@ -1164,12 +1433,13 @@ export default class MyGame extends ScriptComponent {
         <button id="b-stand" class="vs-btn">0 Wait / Silenzio</button>
       </div>
       <div class="vs-grp">
-        <button id="b-share" class="vs-btn vs-share">Condividi Schermo</button>
+        <button id="b-share" class="vs-btn vs-share" title="Condividi schermo (C)">C Condividi Schermo</button>
         <button id="b-zoom" class="vs-btn vs-both">Z Zoom</button>
+        <button id="b-fps" class="vs-btn">FPS Reduce: OFF</button>
         <button id="b-mic" class="vs-btn vs-mic"><span id="mic-lbl">Auto-Mic: OFF</span><span class="vs-meter"><span id="mic-bar"></span></span></button>
         <button id="b-shuf" class="vs-btn">R Cambia Clip</button>
         <button id="b-set" class="vs-btn">Impostazioni</button>
-        <button id="b-hide" class="vs-btn">H Clean</button>
+        <button id="b-hide" class="vs-btn" title="Nascondi/mostra Regia per OBS (H)">H Clean (OBS)</button>
         <button id="b-fs" class="vs-btn">F Full</button>
       </div>
     `;
@@ -1189,12 +1459,16 @@ export default class MyGame extends ScriptComponent {
       <label>Tolleranza <input id="s-tol" type="range" min="10" max="180" value="75"></label>
       <label>Soglia Mic <input id="s-mth" type="range" min="2" max="60" value="12"></label>
       <label>Coda Voce (ms) <input id="s-mhd" type="range" min="100" max="800" step="20" value="260"></label>
+      <label class="chk"><input id="s-fps-en" type="checkbox"> FPS Reduce (Anti Lip-Sync)</label>
+      <label>FPS Target (<span id="s-fps-val">10</span> fps) <input id="s-fps" type="range" min="4" max="24" step="1" value="10"></label>
       <label class="chk"><input id="s-az" type="checkbox" checked> Auto-Zoom Random</label>
       <label class="chk"><input id="s-bdg" type="checkbox"> Mostra Etichette</label>
+      <label class="chk"><input id="s-part" type="checkbox" checked> Mostra Partecipanti in Scena</label>
     `;
     document.body.appendChild(set);
     this.settingsEl = set;
 
+    bar.querySelector("#b-room")!.addEventListener("click", () => this.setRoomOpen(!this.roomOpen));
     bar.querySelector("#b-auto")!.addEventListener("click", () => this.setModes("auto", "auto"));
     bar.querySelector("#b-lux")!.addEventListener("click", () => this.setModes("manual_speak", "manual_stand"));
     bar.querySelector("#b-wox")!.addEventListener("click", () => this.setModes("manual_stand", "manual_speak"));
@@ -1207,12 +1481,13 @@ export default class MyGame extends ScriptComponent {
     bar.querySelector("#b-set")!.addEventListener("click", () => set.classList.toggle("vs-hidden"));
     set.querySelector("#s-cls")!.addEventListener("click", () => set.classList.add("vs-hidden"));
     bar.querySelector("#b-hide")!.addEventListener("click", () => this.toggleHud(true));
-    bar.querySelector("#b-fs")!.addEventListener("click", () => {
-      if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-      else document.exitFullscreen?.().catch(() => {});
-    });
+    bar.querySelector("#b-fs")!.addEventListener("click", () => this.toggleFullscreen());
 
     const syncSet = () => { this.applySettings(); this.sendRoom({ type: "vs_settings", settings: this.settings }); };
+    bar.querySelector("#b-fps")!.addEventListener("click", () => {
+      this.settings.fpsReduceEnabled = !this.settings.fpsReduceEnabled;
+      syncSet();
+    });
     set.querySelector("#s-h")!.addEventListener("input", (e) => { this.settings.charHeight = Number((e.target as HTMLInputElement).value); syncSet(); });
     set.querySelector("#s-lx")!.addEventListener("input", (e) => { this.settings.luxenX = Number((e.target as HTMLInputElement).value); syncSet(); });
     set.querySelector("#s-wx")!.addEventListener("input", (e) => { this.settings.woxX = Number((e.target as HTMLInputElement).value); syncSet(); });
@@ -1221,17 +1496,231 @@ export default class MyGame extends ScriptComponent {
     set.querySelector("#s-tol")!.addEventListener("input", (e) => { this.settings.chromaTolerance = Number((e.target as HTMLInputElement).value); syncSet(); });
     set.querySelector("#s-mth")!.addEventListener("input", (e) => { this.mic.threshold = Number((e.target as HTMLInputElement).value); });
     set.querySelector("#s-mhd")!.addEventListener("input", (e) => { this.mic.holdMs = Number((e.target as HTMLInputElement).value); });
+    set.querySelector("#s-fps-en")!.addEventListener("change", (e) => { this.settings.fpsReduceEnabled = (e.target as HTMLInputElement).checked; syncSet(); });
+    set.querySelector("#s-fps")!.addEventListener("input", (e) => { this.settings.fpsReduceTarget = Number((e.target as HTMLInputElement).value); syncSet(); });
     set.querySelector("#s-az")!.addEventListener("change", (e) => { this.settings.autoZoom = (e.target as HTMLInputElement).checked; syncSet(); });
     set.querySelector("#s-bdg")!.addEventListener("change", (e) => { this.settings.showBadges = (e.target as HTMLInputElement).checked; syncSet(); });
+    set.querySelector("#s-part")!.addEventListener("change", (e) => { this.settings.showParticipants = (e.target as HTMLInputElement).checked; syncSet(); });
 
+    this.applySettings();
+    this.updateRegiaBtns();
+    this.updateParticipantCount();
     this.startMic();
+
+    const onBeforeUnload = () => {
+      if (this.isPopoutOpen()) {
+        try { this.popoutWin?.close(); } catch {}
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    this.cleanups.push(() => window.removeEventListener("beforeunload", onBeforeUnload));
+  }
+
+  private isPopoutOpen(): boolean {
+    return Boolean(this.popoutWin && !this.popoutWin.closed);
+  }
+
+  private syncPopoutBtn() {
+    const btn = this.regiaEl?.querySelector("#b-pop");
+    if (!btn) return;
+    const open = this.isPopoutOpen();
+    btn.classList.toggle("active", open);
+    btn.textContent = open ? "P Ripristina Finestra" : "P Regia Esterna";
+  }
+
+  private async openPopout() {
+    if (!this.regiaEl || !this.settingsEl || !this.isPresenter) return;
+    if (this.isPopoutOpen()) {
+      this.popoutWin?.focus();
+      return;
+    }
+
+    let popWin: Window | null = null;
+    const isTopLevel = window.self === window.top;
+    if (!isTopLevel) {
+      // Dentro l'iframe sandbox di Oncyber i popup sono bloccati: attiva direttamente Clean View (premi H per ripristinare)
+      this.toggleHud(true);
+      return;
+    }
+
+    const pip = (window as any).documentPictureInPicture;
+    if (window.isSecureContext && pip && typeof pip.requestWindow === "function") {
+      try {
+        popWin = await pip.requestWindow({ width: 370, height: 680 });
+      } catch {
+        popWin = null;
+      }
+    }
+
+    if (!popWin) {
+      popWin = window.open(
+        "",
+        "vs_oncyber_regia_popout",
+        "popup=yes,width=370,height=700,resizable=yes,scrollbars=yes"
+      );
+    }
+
+    if (!popWin) {
+      // L'iframe sandbox di Oncyber blocca i popup: attiva subito Clean View totale (ripristinabile con H)
+      console.warn("[VirtualSet] Popup bloccato dall'iframe Oncyber: attivo Clean View (premi H per mostrare la regia).");
+      this.toggleHud(true);
+      return;
+    }
+
+    this.popoutWin = popWin;
+    this.popoutClosing = false;
+
+    const popDoc = popWin.document;
+    popDoc.title = "Regia Virtual Set — Luxen & Wox";
+    popDoc.head.innerHTML = "";
+    popDoc.body.innerHTML = "";
+
+    const st = popDoc.createElement("style");
+    st.textContent = `
+      ${this.styleEl?.textContent || ""}
+      html,body{margin:0;padding:10px;background:#0b0e14;color:#eef2f7;font-family:system-ui,sans-serif;overflow-y:auto;overflow-x:hidden;user-select:none}
+      .vs-popout-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;margin-bottom:10px;border-radius:10px;background:rgba(14,165,233,.14);border:1px solid rgba(56,189,248,.35)}
+      .vs-popout-ttl{font-size:12px;font-weight:700;color:#bae6fd}
+      .vs-popout-dock{padding:5px 9px;border-radius:7px;border:1px solid rgba(255,255,255,.2);background:rgba(255,255,255,.08);color:#eef2f7;font-size:11px;font-weight:600;cursor:pointer}
+      .vs-popout-dock:hover{background:rgba(255,255,255,.16)}
+      #${REGIA_ID}{position:static!important;left:auto!important;top:auto!important;transform:none!important;width:100%!important;max-height:none!important}
+      #${REGIA_ID} .vs-grp{display:grid!important;grid-template-columns:1fr 1fr;gap:6px}
+      #${REGIA_ID} #b-hide{display:none!important}
+      #${SETTINGS_ID}{position:static!important;top:auto!important;right:auto!important;width:100%!important;max-height:none!important;margin-top:10px}
+    `;
+    popDoc.head.appendChild(st);
+
+    const hdr = popDoc.createElement("div");
+    hdr.className = "vs-popout-hdr";
+    const ttl = popDoc.createElement("span");
+    ttl.className = "vs-popout-ttl";
+    ttl.textContent = "Regia Esterna (OBS Safe)";
+    const dock = popDoc.createElement("button");
+    dock.className = "vs-popout-dock";
+    dock.textContent = "Ripristina";
+    dock.addEventListener("click", () => this.closePopout(false));
+    hdr.appendChild(ttl);
+    hdr.appendChild(dock);
+    popDoc.body.appendChild(hdr);
+
+    // Sulla finestra principale non deve rimanere alcun controllo o pulsante flottante
+    this.hudHidden = false;
+    this.regiaEl.classList.remove("vs-hidden");
+    this.floatBtn?.classList.add("vs-hidden");
+
+    popDoc.body.appendChild(popDoc.adoptNode(this.regiaEl));
+    popDoc.body.appendChild(popDoc.adoptNode(this.settingsEl));
+    this.syncPopoutBtn();
+
+    this.popoutKeyHandler = (e: KeyboardEvent) => {
+      if (!this.started || !this.isPresenter || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (this.isTypingTarget(e, popDoc)) return;
+      if (this.handlePresenterKey(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+    };
+    popWin.addEventListener("keydown", this.popoutKeyHandler);
+    popWin.addEventListener("pagehide", () => this.closePopout(true));
+    popWin.addEventListener("beforeunload", () => this.closePopout(true));
+  }
+
+  private closePopout(fromWindowEvent = false) {
+    if (this.popoutClosing || !this.popoutWin) return;
+    this.popoutClosing = true;
+    const popWin = this.popoutWin;
+    this.popoutWin = null;
+
+    if (this.popoutKeyHandler) {
+      try { popWin.removeEventListener("keydown", this.popoutKeyHandler); } catch {}
+      this.popoutKeyHandler = null;
+    }
+
+    if (!this.disposed) {
+      if (this.regiaEl && this.regiaEl.ownerDocument !== document) {
+        document.body.appendChild(document.adoptNode(this.regiaEl));
+      }
+      if (this.settingsEl && this.settingsEl.ownerDocument !== document) {
+        document.body.appendChild(document.adoptNode(this.settingsEl));
+      }
+      this.hudHidden = false;
+      this.regiaEl?.classList.remove("vs-hidden");
+      this.floatBtn?.classList.add("vs-hidden");
+      this.syncPopoutBtn();
+    }
+
+    if (!fromWindowEvent && !popWin.closed) {
+      try { popWin.close(); } catch {}
+    }
+    this.popoutClosing = false;
+  }
+
+  private togglePopout() {
+    this.toggleHud();
+  }
+
+  private toggleFullscreen() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    } else {
+      document.exitFullscreen?.().catch(() => {});
+    }
+  }
+
+  private isTypingTarget(e: KeyboardEvent, doc: Document = document): boolean {
+    const isEditableEl = (node: any): boolean => {
+      if (!node || typeof node !== "object" || node.nodeType !== 1) return false;
+      const tag = typeof node.tagName === "string" ? node.tagName.toUpperCase() : "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+      if (node.isContentEditable) return true;
+      const ce = node.getAttribute?.("contenteditable");
+      if (ce !== null && ce !== undefined && ce !== "false") return true;
+      const role = node.getAttribute?.("role");
+      if (role === "textbox" || role === "combobox" || role === "searchbox") return true;
+      return false;
+    };
+
+    const editableSelector = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="searchbox"]';
+    const target = e.target as any;
+    if (isEditableEl(target) || target?.closest?.(editableSelector)) return true;
+
+    let active: any = doc.activeElement;
+    while (active) {
+      if (isEditableEl(active) || active.closest?.(editableSelector)) return true;
+      active = active.shadowRoot?.activeElement || null;
+    }
+
+    if (typeof e.composedPath === "function") {
+      for (const node of e.composedPath()) {
+        if (isEditableEl(node)) return true;
+      }
+    }
+    return false;
+  }
+
+  private handlePresenterKey(k: string): boolean {
+    if (k === "a") this.setModes("auto", "auto");
+    else if (k === "1" || k === "l") this.setModes("manual_speak", "manual_stand");
+    else if (k === "2" || k === "w") this.setModes("manual_stand", "manual_speak");
+    else if (k === "3" || k === "b") this.setModes("manual_speak", "manual_speak");
+    else if (k === "0" || k === "s") this.setModes("manual_stand", "manual_stand");
+    else if (k === "c") this.triggerScreenShare();
+    else if (k === "r") this.shuffle(true);
+    else if (k === "z") this.toggleManualZoom();
+    else if (k === "m") this.mic.active ? this.stopMic() : this.startMic();
+    else if (k === "p") this.togglePopout();
+    else if (k === "h") this.toggleHud();
+    else if (k === "f") this.toggleFullscreen();
+    else return false;
+    return true;
   }
 
   private toggleHud(hide?: boolean) {
-    if (!this.regiaEl || !this.floatBtn) return;
+    if (!this.regiaEl) return;
     this.hudHidden = typeof hide === "boolean" ? hide : !this.hudHidden;
     this.regiaEl.classList.toggle("vs-hidden", this.hudHidden);
-    this.floatBtn.classList.toggle("vs-hidden", !this.hudHidden);
+    // In Clean View per OBS nasconde anche il pulsante flottante: si riapre premendo H
+    this.floatBtn?.classList.add("vs-hidden");
     if (this.hudHidden) this.settingsEl?.classList.add("vs-hidden");
   }
 
@@ -1260,6 +1749,78 @@ export default class MyGame extends ScriptComponent {
       w?.player,
     ];
     return list.filter((x) => x && typeof x === "object");
+  }
+
+  private getParticipantCount(excludeSessionId?: string): number {
+    const a = AWE as any;
+    const room = this.boundRoom || a?.GameClient?.room;
+
+    // 1. Conteggio dalla Room Colyseus (solo chiavi reali, senza avatar 3D o proprietà interne)
+    let roomCount = 1;
+    try {
+      const roomIds = new Set<string>();
+      const addRoomEntry = (p: any, k?: string) => {
+        if (!p || typeof p !== "object") return;
+        if (k && (k.startsWith("$") || k.startsWith("_"))) return;
+        const sid =
+          (typeof p.sessionId === "string" && p.sessionId) ||
+          (k && typeof k === "string" ? k : "");
+        if (!sid || (excludeSessionId && sid === excludeSessionId)) return;
+        roomIds.add(sid);
+      };
+
+      const rp = room?.players;
+      if (rp && typeof rp === "object" && !Array.isArray(rp)) {
+        Object.entries(rp).forEach(([k, p]) => addRoomEntry(p, k));
+      }
+
+      if (roomIds.size === 0) {
+        const sp = room?.state?.players;
+        if (sp) {
+          if (typeof sp.forEach === "function") {
+            sp.forEach((p: any, k: any) => addRoomEntry(p, typeof k === "string" ? k : undefined));
+          } else if (typeof sp === "object") {
+            Object.entries(sp).forEach(([k, p]) => addRoomEntry(p, k));
+          }
+        }
+      }
+
+      if (roomIds.size > 0) roomCount = roomIds.size;
+    } catch {}
+
+    // 2. Canale Agora (solo Array nativo remoteUsers dell'SDK Agora)
+    let agoraCount = 1;
+    try {
+      const remote = this.boundAgora?.client?.remoteUsers;
+      if (Array.isArray(remote) && remote.length > 0) {
+        agoraCount = 1 + remote.length;
+      }
+    } catch {}
+
+    // 3. Heartbeat di presenza broadcast (conta tutti i client connessi, anche non loggati)
+    const now = Date.now();
+    for (const [pid, ts] of Array.from(this.presencePeers.entries())) {
+      if (now - ts > 12000) this.presencePeers.delete(pid);
+    }
+    const presenceCount = 1 + this.presencePeers.size;
+
+    return Math.max(1, roomCount, agoraCount, presenceCount);
+  }
+
+  private updateParticipantCount(excludeSessionId?: string) {
+    const count = this.getParticipantCount(excludeSessionId);
+    const label = count === 1 ? "1 partecipante" : `${count} partecipanti`;
+    if (count !== this.lastParticipantCount) {
+      this.lastParticipantCount = count;
+    }
+    const regiaTxt = this.regiaEl?.querySelector("#vs-regia-part-txt");
+    if (regiaTxt && regiaTxt.textContent !== label) {
+      regiaTxt.textContent = label;
+    }
+    const stageTxt = this.stagePartEl?.querySelector("#vs-stage-part-txt");
+    if (stageTxt && stageTxt.textContent !== label) {
+      stageTxt.textContent = label;
+    }
   }
 
   private getAllPlayers(): any[] {
@@ -1316,6 +1877,7 @@ export default class MyGame extends ScriptComponent {
     if (this.isPresenter && !this.regiaMounted) {
       this.mountRegia();
     }
+    this.updateRoomGate();
     if (this.initialized && (prevPresenter !== this.isPresenter || prevResolved !== this.roleResolved)) {
       const foundIds = Array.from(new Set(candidates.flatMap((p) => this.extractNameIds(p))));
       console.log("[VirtualSet] ruolo:", this.localRole, "isPresenter:", this.isPresenter, "resolved:", this.roleResolved, "ids:", foundIds);
@@ -1436,20 +1998,59 @@ export default class MyGame extends ScriptComponent {
     return !hasWox;
   }
 
-  private pickZoomClipIdx(ch: CharKey): number {
-    const list = ASSETS[ch].zoom;
+  private pickAttendonoClipIdx(): number {
+    const list = ASSETS.attendono;
     if (list.length <= 1) return 0;
-    const prev = this.zoom.lastIdx[ch];
+    const prev = this.zoom.lastAttendonoIdx;
     const pool: number[] = [];
     for (let i = 0; i < list.length; i++) if (i !== prev) pool.push(i);
     const idx = pool[Math.floor(Math.random() * pool.length)];
-    this.zoom.lastIdx[ch] = idx;
+    this.zoom.lastAttendonoIdx = idx;
     return idx;
+  }
+
+  private pickZoomClipIdx(ch: CharKey, kind: "zoom" | "campomedio" = "zoom"): number {
+    const list = ASSETS[ch][kind];
+    if (list.length <= 1) return 0;
+    const store = kind === "campomedio" ? this.zoom.lastCampoIdx : this.zoom.lastIdx;
+    const prev = store[ch];
+    const pool: number[] = [];
+    for (let i = 0; i < list.length; i++) if (i !== prev) pool.push(i);
+    const idx = pool[Math.floor(Math.random() * pool.length)];
+    store[ch] = idx;
+    return idx;
+  }
+
+  private pickPresenterShotKind(ch: CharKey): "zoom" | "campomedio" {
+    const hasZoom = ASSETS[ch].zoom.length > 0;
+    const hasCampo = ASSETS[ch].campomedio.length > 0;
+    if (hasZoom && !hasCampo) return "zoom";
+    if (!hasZoom && hasCampo) return "campomedio";
+    // Alterna preferibilmente tra zoom e campo medio (70% cambia tipo, 30% casuale)
+    const prev = this.zoom.lastShotKind[ch];
+    const next: "zoom" | "campomedio" =
+      Math.random() < 0.7 ? (prev === "zoom" ? "campomedio" : "zoom") : (Math.random() < 0.5 ? "zoom" : "campomedio");
+    this.zoom.lastShotKind[ch] = next;
+    return next;
+  }
+
+  private startPresenterShot(ch: CharKey, send: boolean, manual = false) {
+    const kind = this.pickPresenterShotKind(ch);
+    const clipIdx = this.pickZoomClipIdx(ch, kind);
+    this.zoom.seq++;
+    this.startZoom(ch, clipIdx, this.zoom.seq, send, manual, kind);
+  }
+
+  private startAttendonoShot(send: boolean) {
+    if (!ASSETS.attendono.length) return;
+    const clipIdx = this.pickAttendonoClipIdx();
+    this.zoom.seq++;
+    this.startZoom("luxen", clipIdx, this.zoom.seq, send, false, "attendono");
   }
 
   private toggleManualZoom() {
     if (!this.isPresenter) return;
-    if (this.zoom.active) {
+    if (this.zoom.active && this.zoom.kind !== "attendono") {
       this.stopZoom(true);
       return;
     }
@@ -1458,14 +2059,19 @@ export default class MyGame extends ScriptComponent {
       lSpeaking && !wSpeaking ? "luxen" :
       wSpeaking && !lSpeaking ? "wox" :
       Math.random() < 0.5 ? "luxen" : "wox";
-    const clipIdx = this.pickZoomClipIdx(ch);
-    this.zoom.seq++;
-    this.startZoom(ch, clipIdx, this.zoom.seq, true, true);
+    this.startPresenterShot(ch, true, true);
   }
 
-  private startZoom(ch: CharKey, clipIdx: number, seq: number, send: boolean, manual = false) {
+  private startZoom(
+    ch: CharKey,
+    clipIdx: number,
+    seq: number,
+    send: boolean,
+    manual = false,
+    kind: FullscreenKind = "zoom"
+  ) {
     if (this.disposed || !this.zoomVideo || !this.zoomLayer || !this.zoomCanvas) return;
-    const list = ASSETS[ch]?.zoom;
+    const list = kind === "attendono" ? ASSETS.attendono : ASSETS[ch]?.[kind];
     if (!list || !list.length) return;
     const safeIdx = ((clipIdx % list.length) + list.length) % list.length;
     const clipUrl = list[safeIdx];
@@ -1473,15 +2079,20 @@ export default class MyGame extends ScriptComponent {
     const tk = ++this.zoom.token;
     this.zoom.active = true;
     this.zoom.visible = false;
+    this.zoom.kind = kind;
     this.zoom.ch = ch;
     this.zoom.clipIdx = safeIdx;
     this.zoom.seq = Math.max(this.zoom.seq, seq);
     this.zoom.manual = manual;
     this.zoom.silentSinceTs = 0;
-    this.regiaEl?.querySelector("#b-zoom")?.classList.add("active");
+    if (kind === "attendono") {
+      this.regiaEl?.querySelector("#b-zoom")?.classList.remove("active");
+    } else {
+      this.regiaEl?.querySelector("#b-zoom")?.classList.add("active");
+    }
 
     if (send) {
-      this.sendRoom({ type: "vs_zoom", active: true, ch, clipIdx: safeIdx, seq: this.zoom.seq, manual });
+      this.sendRoom({ type: "vs_zoom", active: true, kind, ch, clipIdx: safeIdx, seq: this.zoom.seq, manual });
     }
 
     const v = this.zoomVideo;
@@ -1489,11 +2100,19 @@ export default class MyGame extends ScriptComponent {
       if (this.disposed || tk !== this.zoom.token) return;
       waitFrame(v, () => {
         if (this.disposed || tk !== this.zoom.token) return;
+        this.zoom.lastDrawTs = performance.now();
         this.drawZoomFrame(v);
         this.zoom.visible = true;
         this.zoomLayer?.classList.remove("vs-hidden");
         this.rootEl?.classList.add("vs-zoom-active");
-        if (this.zoomBadge) this.zoomBadge.textContent = `${ch.toUpperCase()} · ZOOM`;
+        if (this.zoomBadge) {
+          this.zoomBadge.textContent =
+            kind === "attendono"
+              ? "STUDIO · ATTESA"
+              : kind === "campomedio"
+              ? `${ch.toUpperCase()} · CAMPO MEDIO`
+              : `${ch.toUpperCase()} · ZOOM`;
+        }
       });
     };
 
@@ -1506,7 +2125,9 @@ export default class MyGame extends ScriptComponent {
 
     const seekAndPlay = () => {
       if (this.disposed || tk !== this.zoom.token) return;
-      const s = Math.min(this.trim.start, Math.max(0, (v.duration || 1) - 0.1));
+      // Per attendono (15s tutto schermo) riproduci dall'inizio completo
+      const targetStart = kind === "attendono" ? 0 : this.trim.start;
+      const s = Math.min(targetStart, Math.max(0, (v.duration || 1) - 0.1));
       if (v.seeking || Math.abs(v.currentTime - s) > 0.02) {
         v.addEventListener("seeked", startPlay, { once: true });
         if (!v.seeking) try { v.currentTime = s; } catch { startPlay(); }
@@ -1528,7 +2149,7 @@ export default class MyGame extends ScriptComponent {
     this.zoom.visible = false;
     this.zoom.manual = false;
     this.zoom.silentSinceTs = 0;
-    this.zoom.nextAutoTs = performance.now() + 8000 + Math.random() * 10000;
+    this.zoom.nextAutoTs = 0;
 
     if (this.zoomVideo) this.zoomVideo.pause();
     this.zoomLayer?.classList.add("vs-hidden");
@@ -1538,6 +2159,59 @@ export default class MyGame extends ScriptComponent {
     if (send && wasActive) {
       this.zoom.seq++;
       this.sendRoom({ type: "vs_zoom", active: false, seq: this.zoom.seq });
+    }
+  }
+
+  private onCharacterClipEnded(ch: CharKey, st: AnimState) {
+    // Quando finisce una clip di speak (mentre siamo nella vista speak a 2),
+    // sposta subito su un campo medio o zoom del presentatore che sta parlando per fluidità!
+    if (st !== "speak") return;
+    if (!this.isZoomLeader() || !this.settings.autoZoom) return;
+    if (this.agoraScreenVideos.size > 0) return;
+    if (this.zoom.active) return;
+
+    const { lSpeaking, wSpeaking } = this.getSpeakingFlags();
+    const isThisSpeaking = ch === "luxen" ? lSpeaking : wSpeaking;
+    if (isThisSpeaking) {
+      this.startPresenterShot(ch, true, false);
+    } else if (lSpeaking || wSpeaking) {
+      const other: CharKey = lSpeaking ? "luxen" : "wox";
+      this.startPresenterShot(other, true, false);
+    } else {
+      this.startAttendonoShot(true);
+    }
+  }
+
+  private onFullscreenClipEnded() {
+    if (!this.isZoomLeader()) {
+      this.stopZoom(false);
+      return;
+    }
+    const { lSpeaking, wSpeaking } = this.getSpeakingFlags();
+    const screenShareOn = this.agoraScreenVideos.size > 0;
+    if (screenShareOn || !this.settings.autoZoom) {
+      this.stopZoom(true);
+      return;
+    }
+    if (this.zoom.kind === "attendono") {
+      // Finito attendono: se nessuno parla proietta un altro attendono, altrimenti passa al presentatore
+      if (lSpeaking || wSpeaking) {
+        const ch: CharKey =
+          lSpeaking && !wSpeaking ? "luxen" :
+          wSpeaking && !lSpeaking ? "wox" :
+          Math.random() < 0.5 ? "luxen" : "wox";
+        this.startPresenterShot(ch, true, false);
+      } else {
+        this.startAttendonoShot(true);
+      }
+      return;
+    }
+    // Finito zoom / campo medio:
+    // se qualcuno sta ancora parlando torna alla situazione speak (vista a 2), altrimenti passa ad attendono
+    if (lSpeaking || wSpeaking) {
+      this.stopZoom(true);
+    } else {
+      this.startAttendonoShot(true);
     }
   }
 
@@ -1576,41 +2250,61 @@ export default class MyGame extends ScriptComponent {
   }
 
   private tickZoom(now: number) {
-    // 1. Disegna il frame corrente dello zoom fullscreen e gestisce la fine clip
+    // 1. Disegna il frame corrente del layer fullscreen (attendono / zoom / campomedio) e gestisce la fine clip
     if (this.zoom.active && this.zoom.visible && this.zoomVideo) {
       const v = this.zoomVideo;
       if (v.readyState >= 2 && v.videoWidth > 0) {
-        this.drawZoomFrame(v);
+        const interval = this.fpsReduce.enabled ? 1000 / Math.max(1, this.fpsReduce.fps) : 0;
+        const elapsed = now - this.zoom.lastDrawTs;
+        if (!interval || elapsed >= interval) {
+          this.zoom.lastDrawTs = interval && elapsed < interval * 2 ? now - (elapsed % interval) : now;
+          this.drawZoomFrame(v);
+        }
       }
-      if (v.ended || (!v.paused && isFinite(v.duration) && v.duration - v.currentTime <= this.trim.end)) {
-        this.stopZoom(this.isZoomLeader());
+      const endMargin = this.zoom.kind === "attendono" ? 0.05 : this.trim.end;
+      if (v.ended || (!v.paused && isFinite(v.duration) && v.duration - v.currentTime <= endMargin)) {
+        this.onFullscreenClipEnded();
         return;
       }
     }
 
-    // 2. Regia automatica random (eseguita solo dal leader presentatore e sincronizzata in room a tutti)
+    // 2. Regia automatica (eseguita solo dal leader presentatore e sincronizzata in room a tutti)
     if (!this.isZoomLeader()) return;
 
     const { lSpeaking, wSpeaking } = this.getSpeakingFlags();
     const screenShareOn = this.agoraScreenVideos.size > 0;
 
+    if (screenShareOn) {
+      if (this.zoom.active) this.stopZoom(true);
+      return;
+    }
+
     if (this.zoom.active) {
-      if (screenShareOn) {
-        this.stopZoom(true);
+      if (this.zoom.kind === "attendono") {
+        // Appena uno dei presentatori parla, passa subito a zoom o campo medio del presentatore
+        if (lSpeaking || wSpeaking) {
+          const ch: CharKey =
+            lSpeaking && !wSpeaking ? "luxen" :
+            wSpeaking && !lSpeaking ? "wox" :
+            Math.random() < 0.5 ? "luxen" : "wox";
+          this.startPresenterShot(ch, true, false);
+        }
         return;
       }
+
       if (!this.zoom.manual) {
         const zoomedSpeaking = this.zoom.ch === "luxen" ? lSpeaking : wSpeaking;
         const otherSpeaking = this.zoom.ch === "luxen" ? wSpeaking : lSpeaking;
         if (!zoomedSpeaking && otherSpeaking) {
-          // L'altro presentatore ha preso parola: torna subito al campo largo a 2
-          this.stopZoom(true);
+          // L'altro presentatore ha preso parola: passa subito a zoom o campo medio del nuovo presentatore
+          const other: CharKey = this.zoom.ch === "luxen" ? "wox" : "luxen";
+          this.startPresenterShot(other, true, false);
           return;
         }
         if (!lSpeaking && !wSpeaking) {
           if (!this.zoom.silentSinceTs) this.zoom.silentSinceTs = now;
           else if (now - this.zoom.silentSinceTs > 500) {
-            this.stopZoom(true);
+            this.startAttendonoShot(true);
             return;
           }
         } else {
@@ -1620,29 +2314,40 @@ export default class MyGame extends ScriptComponent {
       return;
     }
 
-    if (!this.settings.autoZoom || screenShareOn) return;
-    if (!this.zoom.nextAutoTs) {
-      this.zoom.nextAutoTs = now + 7000 + Math.random() * 8000;
-      return;
-    }
-    if (now < this.zoom.nextAutoTs) return;
+    // Siamo nella vista a 2 presentatori (situazione speak)
+    if (!this.settings.autoZoom) return;
 
-    if (lSpeaking || wSpeaking) {
-      const ch: CharKey =
-        lSpeaking && !wSpeaking ? "luxen" :
-        wSpeaking && !lSpeaking ? "wox" :
-        Math.random() < 0.5 ? "luxen" : "wox";
-      const clipIdx = this.pickZoomClipIdx(ch);
-      this.zoom.seq++;
-      this.startZoom(ch, clipIdx, this.zoom.seq, true, false);
+    if (!lSpeaking && !wSpeaking) {
+      if (!this.zoom.silentSinceTs) this.zoom.silentSinceTs = now;
+      else if (now - this.zoom.silentSinceTs > 450) {
+        this.startAttendonoShot(true);
+      }
     } else {
-      // Nessuno sta parlando: riprova tra poco appena qualcuno prende parola
-      this.zoom.nextAutoTs = now + 2500;
+      this.zoom.silentSinceTs = 0;
     }
+  }
+
+  private setRoomOpen(open: boolean) {
+    if (!this.isPresenter) return;
+    this.roomOpen = Boolean(open);
+    this.updateRoomGate();
+    this.updateRegiaBtns();
+    this.sendRoom({ type: "vs_room_open", open: this.roomOpen });
+  }
+
+  private updateRoomGate() {
+    const blocked = !this.isPresenter && !this.roomOpen;
+    this.closedGateEl?.classList.toggle("vs-hidden", !blocked);
+    this.stagePartEl?.classList.toggle("vs-hidden", blocked || !this.settings.showParticipants);
   }
 
   private updateRegiaBtns() {
     if (!this.regiaEl) return;
+    const roomBtn = this.regiaEl.querySelector("#b-room");
+    if (roomBtn) {
+      roomBtn.classList.toggle("open", this.roomOpen);
+      roomBtn.textContent = this.roomOpen ? "🔓 Stanza: APERTA" : "🔒 Stanza: CHIUSA";
+    }
     this.regiaEl.querySelector("#b-auto")?.classList.toggle("active", this.luxenMode === "auto" && this.woxMode === "auto");
     this.regiaEl.querySelector("#b-lux")?.classList.toggle("active", this.luxenMode === "manual_speak" && this.woxMode === "manual_stand");
     this.regiaEl.querySelector("#b-wox")?.classList.toggle("active", this.luxenMode === "manual_stand" && this.woxMode === "manual_speak");
@@ -1658,11 +2363,27 @@ export default class MyGame extends ScriptComponent {
     }
     const rgb = hexToRgb(this.settings.chromaColor);
     Object.assign(this.chroma, { enabled: this.settings.chromaEnabled, r: rgb.r, g: rgb.g, b: rgb.b, tolerance: this.settings.chromaTolerance, smoothness: this.settings.chromaSmoothness });
+    this.fpsReduce.enabled = Boolean(this.settings.fpsReduceEnabled);
+    this.fpsReduce.fps = Math.max(1, Math.min(60, Number(this.settings.fpsReduceTarget) || 10));
     this.luxen?.badgeEl.classList.toggle("vs-hidden", !this.settings.showBadges);
     this.wox?.badgeEl.classList.toggle("vs-hidden", !this.settings.showBadges);
     this.zoomBadge?.classList.toggle("vs-hidden", !this.settings.showBadges);
+    this.stagePartEl?.classList.toggle("vs-hidden", (!this.isPresenter && !this.roomOpen) || !this.settings.showParticipants);
     const azChk = this.settingsEl?.querySelector("#s-az") as HTMLInputElement | null;
     if (azChk) azChk.checked = this.settings.autoZoom;
+    const partChk = this.settingsEl?.querySelector("#s-part") as HTMLInputElement | null;
+    if (partChk) partChk.checked = Boolean(this.settings.showParticipants);
+    const fpsChk = this.settingsEl?.querySelector("#s-fps-en") as HTMLInputElement | null;
+    if (fpsChk) fpsChk.checked = this.fpsReduce.enabled;
+    const fpsInp = this.settingsEl?.querySelector("#s-fps") as HTMLInputElement | null;
+    if (fpsInp) fpsInp.value = String(this.fpsReduce.fps);
+    const fpsVal = this.settingsEl?.querySelector("#s-fps-val");
+    if (fpsVal) fpsVal.textContent = String(this.fpsReduce.fps);
+    const fpsBtn = this.regiaEl?.querySelector("#b-fps");
+    if (fpsBtn) {
+      fpsBtn.classList.toggle("active", this.fpsReduce.enabled);
+      fpsBtn.textContent = this.fpsReduce.enabled ? `FPS Reduce: ${this.fpsReduce.fps}fps` : "FPS Reduce: OFF";
+    }
   }
 
   // ==========================================================================
@@ -1714,27 +2435,23 @@ export default class MyGame extends ScriptComponent {
     const isVoice = (el: EventTarget | null) =>
       el instanceof Element && Boolean(el.closest(`[${VOICE_ATTR}="1"]`));
 
-    const isTextInput = (el: EventTarget | null) =>
-      el instanceof HTMLElement && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-
     const onKey = (e: KeyboardEvent) => {
-      if (!this.started || isRegia(e.target) || isVoice(e.target) || isTextInput(e.target)) return;
+      if (!this.started) return;
+      // Se l'utente sta scrivendo in CHAT o in qualsiasi input/textarea/contenteditable, non bloccare né attivare shortcut
+      if (this.isTypingTarget(e, document)) return;
+      // Non intercettare combinazioni di sistema/browser (Ctrl+C, Ctrl+R, Cmd+..., Alt+...)
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       // Consenti sempre l'apertura della chat con Enter / T
       if (e.code === "Enter" || e.code === "KeyT") return;
       // Tasti nativi Voice Chat di @oncyber/Stream: KeyU (attiva voce), KeyV e KeyM (per spettatori)
       if (e.code === "KeyU" || (!this.isPresenter && (e.code === "KeyM" || e.code === "KeyV"))) return;
-      if (this.isPresenter && e.type === "keydown") {
-        const k = e.key.toLowerCase();
-        if (k === "a") this.setModes("auto", "auto");
-        else if (k === "1" || k === "l") this.setModes("manual_speak", "manual_stand");
-        else if (k === "2" || k === "w") this.setModes("manual_stand", "manual_speak");
-        else if (k === "3" || k === "b") this.setModes("manual_speak", "manual_speak");
-        else if (k === "0" || k === "s") this.setModes("manual_stand", "manual_stand");
-        else if (k === "r") this.shuffle(true);
-        else if (k === "z") this.toggleManualZoom();
-        else if (k === "m") this.mic.active ? this.stopMic() : this.startMic();
-        else if (k === "h") this.toggleHud();
-      }
+
+      const handled = this.isPresenter && e.type === "keydown" && !e.repeat
+        ? this.handlePresenterKey(e.key.toLowerCase())
+        : false;
+
+      if (!handled && (isRegia(e.target) || isVoice(e.target))) return;
+
       e.preventDefault();
       e.stopImmediatePropagation();
     };
